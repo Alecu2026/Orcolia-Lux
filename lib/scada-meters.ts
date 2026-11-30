@@ -54,6 +54,8 @@ export type ScadaDoc = {
   photo?: { id: string; at: number } | null;
   /** galeria: TOATE pozele din istoricul SCADA (de la cea mai veche), aduse o singură dată; `gn` = momentul aducerii (lipsă = încă neadusă) */
   gal?: { id: string; at: number }[];
+  /** setările cu care s-a făcut galeria (mărime-calitate, ex. „1280-100”): când se schimbă, galeria se refac singură */
+  gv?: string;
   syncedAt: number;
 };
 

@@ -71,7 +71,7 @@ export default function MeterScadaSection({ scada }: { scada: ScadaInfo | null |
                   {g.items.map((it) => (
                     <button key={it.n} type="button" onClick={() => setOpen(it.flat)} className="relative aspect-square cursor-zoom-in overflow-hidden rounded-lg border border-[var(--color-line)] bg-[var(--color-surface-2)] focus-visible:outline-2 focus-visible:outline-brand" aria-haspopup="dialog" aria-label={`${t("Poza din {date}", { date: when(it.at) ?? "" })}`} title={t("Deschide poza mărită")}>
                       {/* eslint-disable-next-line @next/next/no-img-element -- poza e servită autentificat de aplicație, deja micșorată */}
-                      <img src={`${base}&n=${it.n}`} alt="" loading="lazy" draggable={false} className="h-full w-full object-cover" />
+                      <img src={`${base}&n=${it.n}&w=360`} alt="" loading="lazy" draggable={false} className="h-full w-full object-cover" />
                       <span className="absolute inset-x-0 bottom-0 bg-black/50 px-1 py-0.5 text-center text-[10px] text-white">{timeOf(it.at)}</span>
                     </button>
                   ))}

@@ -24,9 +24,11 @@ const STATE_ID = "main";
 const PHOTO_FOLDER = "scada";
 const PHOTO_MAX_PX = Number(process.env.SCADA_PHOTO_MAX_PX) > 0 ? Number(process.env.SCADA_PHOTO_MAX_PX) : 800;
 const PHOTO_CONCURRENCY = 3;
-/** galeria (toate pozele din istoric): mai mari decât poza principală, ca să se poată citi indexul la zoom; ≈65 KB fiecare */
+/** galeria (toate pozele din istoric): mai mari decât poza principală, ca să se poată citi indexul la zoom; implicit 1280 px, calitate 100 (≈250–400 KB fiecare, ≈9–16 GB în total) */
 const GAL_MAX_PX = Number(process.env.SCADA_GALLERY_MAX_PX) > 0 ? Number(process.env.SCADA_GALLERY_MAX_PX) : 1280;
-const GAL_QUALITY = Number(process.env.SCADA_GALLERY_QUALITY) >= 30 ? Math.min(95, Number(process.env.SCADA_GALLERY_QUALITY)) : 75;
+const GAL_QUALITY = Number(process.env.SCADA_GALLERY_QUALITY) >= 30 ? Math.min(100, Number(process.env.SCADA_GALLERY_QUALITY)) : 100;
+/** amprenta setărilor galeriei: o galerie făcută cu alte setări se refac (și fișierele vechi se șterg) */
+const GAL_VERSION = `${GAL_MAX_PX}-${GAL_QUALITY}`;
 const GAL_CONCURRENCY = 2;
 /** poze cerute o dată (4 × ≈5 MB): răspunsurile rămân de câteva zeci de MB */
 const GAL_PAGE = 4;
@@ -213,12 +215,12 @@ export async function pullScadaPhotos(opts: { budgetMs?: number; limit?: number 
 }
 
 /** contoarele a căror galerie (toate pozele din istoric) încă trebuie adusă: n-au galerie și n-au dat eroare de prea multe ori */
-const GAL_NEEDED: Document = { gn: { $exists: false }, ge: { $not: { $gte: PHOTO_MAX_ERRORS } } };
+const GAL_NEEDED: Document = { $or: [{ gn: { $exists: false } }, { gv: { $ne: GAL_VERSION } }], ge: { $not: { $gte: PHOTO_MAX_ERRORS } } };
 
 export type GalleryResult = { ok: true; message: string; meters: number; photos: number; errors: number; remaining: number } | { ok: false; error: string };
 
 /**
- * Aduce, O SINGURĂ DATĂ, TOATE pozele din istoricul fiecărui contor din SCADA (de obicei 5–10: setul făcut la montare), convertite în WebP (1280 px, calitate 75, ≈65 KB). Se cer câte 4 odată, de la cea mai veche,
+ * Aduce, O SINGURĂ DATĂ, TOATE pozele din istoricul fiecărui contor din SCADA (de obicei 5–10: setul făcut la montare), convertite în WebP (1280 px, calitate 100; vezi GAL_MAX_PX / GAL_QUALITY). Se cer câte 4 odată, de la cea mai veche,
  * iar contorul se salvează doar când i-au venit toate (o eroare nu lasă o galerie pe jumătate). Cel mult `budgetMs` pe rulare, apoi continuă la următoarea pornire; 2 contoare în paralel, cu pauză.
  * Aceleași opriri ca la poza principală: disc aproape plin (SCADA_PHOTO_MIN_FREE_GB) sau SCADA care nu răspunde (20 de erori la rând). Când nu mai e nimic de adus nu pleacă nicio cerere.
  */
@@ -255,7 +257,8 @@ export async function pullScadaGallery(opts: { budgetMs?: number; limit?: number
           stored.push(f.id);
           gal.push({ id: f.id, at: im.at });
         }
-        await coll.updateOne({ _id: d._id as never }, { $set: { gal, gn: Date.now() }, $unset: { ge: "" } });
+        await coll.updateOne({ _id: d._id as never }, { $set: { gal, gn: Date.now(), gv: GAL_VERSION }, $unset: { ge: "" } });
+        for (const old of d.gal ?? []) await deletePrivate(old.id).catch(() => {}); // galeria veche (alte setări) se șterge abia după ce cea nouă e salvată
         meters++;
         photos += gal.length;
         consecutive = 0;
@@ -382,8 +385,8 @@ export async function getScadaStatus(): Promise<ScadaStatus> {
     const [state, total, withPos, withPhoto, withAddr, withGw, withoutPhoto, galleryMeters, galleryLeft, galleryAgg] = await Promise.all([
       readState(), coll.estimatedDocumentCount(), coll.countDocuments({ la: { $type: "number" } }), coll.countDocuments({ photo: { $exists: true } }),
       coll.countDocuments({ addr: { $type: "string" } }), coll.countDocuments({ gw: { $type: "object" } }), coll.countDocuments(PHOTO_NEEDED),
-      coll.countDocuments({ gn: { $exists: true } }), coll.countDocuments(GAL_NEEDED),
-      coll.aggregate([{ $match: { gn: { $exists: true } } }, { $group: { _id: null, n: { $sum: { $size: { $ifNull: ["$gal", []] } } } } }]).toArray(),
+      coll.countDocuments({ gv: GAL_VERSION }), coll.countDocuments(GAL_NEEDED),
+      coll.aggregate([{ $match: { gv: GAL_VERSION } }, { $group: { _id: null, n: { $sum: { $size: { $ifNull: ["$gal", []] } } } } }]).toArray(),
     ]);
     return { ...base, ...state, total, withPos, withPhoto, withoutPhoto, withAddr, withGw, galleryMeters, galleryLeft, galleryPhotos: Number(galleryAgg[0]?.n) || 0 };
   } catch (e) {
