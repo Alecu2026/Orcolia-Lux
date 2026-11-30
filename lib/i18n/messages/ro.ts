@@ -23,6 +23,7 @@
     deliveryLogs: "Jurnal notificări",
     readingRoutes: "Rute de citire",
     integration: "Integrare API",
+    antennas: "Antene",
     tender: "Caiet de sarcini",
     manual: "Manual de utilizare",
     telegram: "Telegram",

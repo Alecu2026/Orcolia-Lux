@@ -3928,4 +3928,7 @@ export const RU: Record<string, string> = {
   "{n} mesaje de la pornire": "{n} сообщений с запуска",
   "Mesaje primite prin MQTT pe secundă în ultimul minut": "Сообщений по MQTT в секунду за последнюю минуту",
   "Mesaje primite prin HTTP pe secundă în ultimul minut": "Сообщений по HTTP в секунду за последнюю минуту",
+  "Antene": "Антенны",
+  "Pagină de test: antenele LoRaWAN pe hartă. Apasă pe o antenă ca să vezi liniile spre contoarele pe care le aude (verde = semnal bun, galben = mediu, roșu = slab).": "Тестовая страница: антенны LoRaWAN на карте. Нажмите на антенну, чтобы увидеть линии к счётчикам, которые она слышит (зелёный — хороший сигнал, жёлтый — средний, красный — слабый).",
+  "Poziția contoarelor vine din SCADA, care nu e activată încă (sau n-a adus nicio poziție): antenele apar pe hartă, dar liniile spre contoare vor lipsi până pornește sincronizarea SCADA din pagina LoRaWAN.": "Координаты счётчиков берутся из SCADA, которая ещё не включена (или не принесла ни одной координаты): антенны на карте видны, но линий к счётчикам не будет, пока не запущена синхронизация SCADA на странице LoRaWAN.",
 };

@@ -74,6 +74,7 @@ const NAV_ICONS: Record<string, ReactNode> = {
   "/admin/jurnal-notificari": bellIcon(),
   "/admin/rute-citiri": pinIcon(),
   "/integration": sendIcon(),
+  "/antene": pinIcon(),
   "/contract": checklistIcon(),
   "/manual": bookIcon(),
   "/telegram": sendIcon(),

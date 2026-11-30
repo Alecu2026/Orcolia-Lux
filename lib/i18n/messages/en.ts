@@ -25,6 +25,7 @@ const en: Messages = {
     deliveryLogs: "Notification log",
     readingRoutes: "Reading routes",
     integration: "API integration",
+    antennas: "Antennas",
     tender: "Tender specification",
     manual: "User manual",
     telegram: "Telegram",

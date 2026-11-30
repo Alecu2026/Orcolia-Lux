@@ -5,6 +5,7 @@ import { DAY, buildStats, dayOf, foldDays, type DayAgg, type Hit, type Stats, ty
 import { KM_EDGES, NO_QUERY, bandOf, passes, queryActive, queryString, type GwQuery } from "../gw-filter";
 import { col } from "../mongo-raw";
 import { SEEN } from "./integration";
+import { scadaKey } from "../scada-meters";
 
 /**
  * ANTENE (gateway-uri LoRaWAN) — ce antene ne-au trimis mesaje și ce contoare aude fiecare, din `rxInfo`-ul uplink-urilor primite prin integrare.
@@ -14,6 +15,8 @@ import { SEEN } from "./integration";
  * Ora folosită peste tot este ora mesajului din rețea (`decodeTime`), nu ceasul antenei (unele antene au ceasul greșit cu zile).
  * Scrierea se face din procesul care golește cutia de intrare, ÎNAINTE ca mesajele să se șteargă; o eroare aici nu blochează aplicarea mesajelor.
  */
+/** colecția cu datele contoarelor din SCADA (vezi lib/services/scada-meters.ts) */
+const SCADA_METERS = "scada_meters";
 export const GATEWAYS = process.env.INTEGRATION_GATEWAYS_COLLECTION || "integration_gateways";
 export const GW_DEV = process.env.INTEGRATION_GW_DEV_COLLECTION || "integration_gw_dev";
 /** agregate pe (antenă, zi UTC): mesaje, sume RSSI / SNR, contoare-zile; ținute 400 de zile */
@@ -123,10 +126,18 @@ async function meterIndex() {
   if (!g0.__gwIdx || Date.now() - g0.__gwIdx.at > 60_000) {
     const c: MeterCols = { id: [], nm: [], la: [], lo: [], ts: [], val: [] };
     const map = new Map<string, number>();
+    // poziția contoarelor: din SCADA (`scada_meters`, vezi lib/services/scada-meters.ts), după numărul contorului; fără SCADA contoarele nu au poziție (liniile antenă → contor lipsesc)
+    const pos = new Map<string, [number, number]>();
+    try {
+      for await (const d of (await col<Document>(SCADA_METERS)).find({ la: { $type: "number" }, lo: { $type: "number" } }, { projection: { la: 1, lo: 1 } }).batchSize(5000)) pos.set(String(d._id), [Number(d.la), Number(d.lo)]);
+    } catch (e) {
+      console.error("[gateways] pozițiile contoarelor din SCADA:", e instanceof Error ? e.message : e);
+    }
     for await (const d of (await col<Document>(SEEN)).find({}, { projection: { vol: 1, last: 1 } }).batchSize(5000)) {
       const id = String(d._id);
       map.set(id, c.id.length);
-      c.id.push(id); c.nm.push(id); c.la.push(null); c.lo.push(null); c.ts.push(Number(d.last) || 0); c.val.push(typeof d.vol === "number" ? d.vol : null);
+      const p = pos.get(scadaKey(id)) ?? null;
+      c.id.push(id); c.nm.push(id); c.la.push(p ? p[0] : null); c.lo.push(p ? p[1] : null); c.ts.push(Number(d.last) || 0); c.val.push(typeof d.vol === "number" ? d.vol : null);
     }
     g0.__gwIdx = { at: Date.now(), gen: `${c.id.length}.${Date.now()}`, c, map };
   }

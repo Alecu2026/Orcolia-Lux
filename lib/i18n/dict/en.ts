@@ -3928,4 +3928,7 @@ export const EN: Record<string, string> = {
   "{n} mesaje de la pornire": "{n} messages since start",
   "Mesaje primite prin MQTT pe secundă în ultimul minut": "Messages received via MQTT per second in the last minute",
   "Mesaje primite prin HTTP pe secundă în ultimul minut": "Messages received via HTTP per second in the last minute",
+  "Antene": "Antennas",
+  "Pagină de test: antenele LoRaWAN pe hartă. Apasă pe o antenă ca să vezi liniile spre contoarele pe care le aude (verde = semnal bun, galben = mediu, roșu = slab).": "Test page: the LoRaWAN antennas on the map. Click an antenna to see the lines to the meters it hears (green = good signal, yellow = medium, red = weak).",
+  "Poziția contoarelor vine din SCADA, care nu e activată încă (sau n-a adus nicio poziție): antenele apar pe hartă, dar liniile spre contoare vor lipsi până pornește sincronizarea SCADA din pagina LoRaWAN.": "The meters' positions come from SCADA, which is not enabled yet (or has brought no position): the antennas show on the map, but the lines to the meters will be missing until the SCADA sync is started from the LoRaWAN page.",
 };
