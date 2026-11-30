@@ -22,6 +22,7 @@
     auditLogs: "Audit Logs",
     deliveryLogs: "Jurnal notificări",
     readingRoutes: "Rute de citire",
+    integration: "Integrare API",
     tender: "Caiet de sarcini",
     manual: "Manual de utilizare",
     telegram: "Telegram",

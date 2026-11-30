@@ -1,0 +1,162 @@
+import { normalizeMeterName } from "./lorawan";
+import type { GwHit, IntegrationMsg, Parsed } from "./integration";
+
+/**
+ * Adaptor pentru uplink-urile BRUTE ale serverului LoRaWAN (ChirpStack, decodor Jooby), așa cum le trimite rețeaua:
+ *   { applicationName, deviceName, devEUI, rxInfo: [{ name, rssi, loRaSNR, … }], txInfo: { frequency }, fCnt, fPort,
+ *     object: { decodeTime, decoded: [ { ieType: "CurrentDataMul" | "LastEventSeq" | "DeviceStatus" | "HoursDataMul" | …, … } ] } }
+ * Le transformă în același `IntegrationMsg` ca mesajul în forma documentului de contor, deci intră pe același drum (îmbinare, aplicare, evidență). Fără rețea, fără baze de date.
+ *
+ * Reguli:
+ *  - contorul: `deviceName` (ex. „S09840657”), fără prefixul „S” = numărul contorului din CRM; `devEUI` se reține ca legătură (evenimentele fără nume se potrivesc după el);
+ *  - momentul mesajului: `object.decodeTime`, nu `rxInfo.time` (ceasul antenei poate fi greșit);
+ *  - volumul (m³): dacă decodorul îl pune în `object` (`volume_m3`, `Volume_m3_Total`, `volume`) — se face citire; altfel uplink-ul are doar impulsuri
+ *    (ultimul cadru CurrentDataMul / CurrentData): CRM-ul nu are calibrarea contorului (litri la instalare, valoarea inițială a modulului), deci mesajul se PĂSTREAZĂ;
+ *  - stare: cadrul LastEventSeq (batteryTooLowVoltage, buttonPressed, magnet, offline); baterie și temperatură: cadrul DeviceStatus;
+ *  - `ieType` = tipul ULTIMULUI cadru.
+ */
+/** Moment în ms: număr în ms (sau în secunde) ori text ISO. null = invalid. */
+export function normTs(x: unknown): number | null {
+  let t: number;
+  if (typeof x === "number") t = x;
+  else if (typeof x === "string" && x.trim() !== "") t = /^\d+(\.\d+)?$/.test(x.trim()) ? Number(x) : Date.parse(x);
+  else return null;
+  if (!Number.isFinite(t)) return null;
+  if (t >= 1e9 && t < 1e11) t *= 1000; // secunde
+  return t >= 1e11 && t <= 4e12 ? Math.round(t) : null;
+}
+
+const isObj = (x: unknown): x is Record<string, unknown> => typeof x === "object" && x !== null && !Array.isArray(x);
+
+export const looksLikeUplink = (x: unknown): x is Record<string, unknown> =>
+  isObj(x) && typeof x.devEUI === "string" && (isObj(x.object) || Array.isArray(x.rxInfo)) && x.tel === undefined && x.tb === undefined;
+
+const EVENT_META = new Set(["applicationID", "applicationName", "deviceName", "devEUI", "devAddr", "deviceProfileName", "tags", "time", "publishedAt", "timestamp"]);
+
+/**
+ * Evenimentele serverului LoRaWAN care NU sunt uplink-uri (stare de dispozitiv: { devEUI, margin, batteryLevel, externalPowerSource, … }, erori / jurnal: { devEUI, type, error }):
+ * au devEUI și câmpuri simple, dar nu au nici `object`, nici `rxInfo`, nici forma documentului de contor.
+ */
+export const looksLikeEvent = (x: unknown): x is Record<string, unknown> =>
+  isObj(x) && typeof x.devEUI === "string" && /^[0-9a-f]{16}$/i.test(x.devEUI.trim()) && x.object === undefined && x.rxInfo === undefined && x.tel === undefined && x.tb === undefined && x.attrs === undefined &&
+  Object.keys(x).some((k) => !EVENT_META.has(k));
+
+/** Eveniment → telemetrie simplă (margin, batteryLevel, …; type / error ⇒ evType / evError). Nu face citire (nu aduce volum). */
+export function eventToMsg(x: Record<string, unknown>, now: number = Date.now()): Parsed {
+  const eui = String(x.devEUI ?? "").trim().toLowerCase();
+  if (!/^[0-9a-f]{16}$/.test(eui)) return { ok: false, error: "eveniment: devEUI invalid (se așteaptă 16 cifre hexazecimale)" };
+  const t = Math.min(now, normTs(x.time ?? x.publishedAt ?? x.timestamp) ?? now);
+  const tel: IntegrationMsg["tel"] = {};
+  for (const [k, v] of Object.entries(x)) {
+    if (EVENT_META.has(k)) continue;
+    const key = k === "type" ? "evType" : k === "error" ? "evError" : k;
+    if (!/^[A-Za-z0-9_]{1,64}$/.test(key)) continue;
+    if (typeof v === "number" && Number.isFinite(v)) tel[key] = { t, v: String(v) };
+    else if (typeof v === "boolean") tel[key] = { t, v: String(v) };
+    else if (typeof v === "string" && v.length <= 512) tel[key] = { t, v };
+  }
+  const dev = typeof x.deviceName === "string" ? x.deviceName.trim() : "";
+  return { ok: true, msg: { id: null, name: null, eui, nameKey: nameKey(dev), tb: {}, bill: null, attrs: { devEUI: eui }, tel, pulse: null, fcnt: null } };
+}
+
+/** „S09840657”, „s09840657”, „09840657” → „09840657” (numărul contorului ca în CRM); un nume fără un număr de cel puțin 4 cifre ⇒ null. */
+export function nameKey(name: string | null | undefined): string | null {
+  const n = name ? normalizeMeterName(name).slice(0, 80) : "";
+  return n && /\d{4,}/.test(n) ? n : null;
+}
+
+const num = (x: unknown): number | null => (typeof x === "number" && Number.isFinite(x) ? x : typeof x === "string" && x.trim() !== "" && Number.isFinite(Number(x)) ? Number(x) : null);
+
+/** Volumul (m³) pus de decodor în `object`, dacă există. */
+function volumeIn(obj: Record<string, unknown>): number | null {
+  for (const k of ["volume_m3", "Volume_m3_Total", "volume_m3_total", "volume"]) {
+    const v = num(obj[k]);
+    if (v !== null && v >= 0 && v < 99_999_999) return v;
+  }
+  return null;
+}
+
+export function uplinkToMsg(x: Record<string, unknown>, now: number = Date.now()): Parsed {
+  const euiRaw = String(x.devEUI ?? "").trim().toLowerCase();
+  if (!/^[0-9a-f]{16}$/.test(euiRaw)) return { ok: false, error: "uplink: devEUI invalid (se așteaptă 16 cifre hexazecimale)" };
+  const obj = isObj(x.object) ? x.object : {};
+  const t = normTs(obj.decodeTime) ?? normTs(x.time ?? x.publishedAt) ?? now;
+  if (t > now + 36 * 3_600_000) return { ok: false, error: "uplink: decodeTime în viitor" };
+  const rx = Array.isArray(x.rxInfo) && isObj(x.rxInfo[0]) ? (x.rxInfo[0] as Record<string, unknown>) : null;
+  const tx = isObj(x.txInfo) ? x.txInfo : null;
+  const frames = Array.isArray(obj.decoded) ? obj.decoded.filter(isObj) : [];
+
+  const tel: IntegrationMsg["tel"] = {};
+  const put = (k: string, v: unknown) => {
+    if (v === null || v === undefined) return;
+    const s = typeof v === "string" ? v : typeof v === "number" || typeof v === "boolean" ? String(v) : JSON.stringify(v);
+    if (s.length <= 512) tel[k] = { t, v: s };
+  };
+  if (rx) {
+    put("rssi", num(rx.rssi));
+    put("loRaSNR", num(rx.loRaSNR));
+    if (typeof rx.name === "string" && rx.name) put("Concentrator", rx.name);
+  }
+  const fr = num(tx?.frequency);
+  if (fr !== null) put("Frequency", Math.round((fr / 1e6) * 10) / 10);
+  const fCnt = num(x.fCnt);
+  put("fCnt", fCnt);
+  put("fPort", num(x.fPort));
+  if (typeof x.applicationName === "string") put("applicationName", x.applicationName);
+  if (typeof obj.decodeTime === "string") put("decodeTime", obj.decodeTime);
+
+  let pulse: number | null = null;
+  for (const f of frames) {
+    if (f.ieType === "CurrentDataMul" && Array.isArray(f.values)) {
+      const v = f.values.find((e) => isObj(e) && (e.channel === 0 || e.channel === undefined));
+      const n = isObj(v) ? num(v.value) : null;
+      if (n !== null && n >= 0) pulse = n;
+    } else if (f.ieType === "CurrentData") {
+      const n = num(f.value);
+      if (n !== null && n >= 0) pulse = n;
+    } else if (f.ieType === "LastEventSeq" && isObj(f.status)) {
+      for (const k of ["batteryTooLowVoltage", "buttonPressed", "magnet", "offline"]) if (typeof f.status[k] === "boolean") put(k, f.status[k]);
+    } else if (f.ieType === "DeviceStatus") {
+      if (isObj(f.battery)) put("battery", f.battery);
+      put("temp", num(f.temp));
+    }
+  }
+  const last = frames.length ? frames[frames.length - 1].ieType : null;
+  if (typeof last === "string") put("ieType", last);
+  const vol = volumeIn(obj);
+  if (vol !== null) put("Volume_m3_Total", vol);
+
+  const dev = typeof x.deviceName === "string" ? x.deviceName.trim() : "";
+  const attrs: IntegrationMsg["attrs"] = { devEUI: euiRaw, active: true, lastActivityTime: t };
+  if (fCnt !== null) attrs.c_fCnt = String(fCnt);
+  if (typeof x.applicationName === "string") attrs.c_applicationName = x.applicationName;
+
+  const gws = gatewaysOf(x.rxInfo);
+  return {
+    ok: true,
+    msg: { id: null, name: null, eui: euiRaw, nameKey: nameKey(dev), tb: {}, bill: null, attrs, tel, pulse: pulse !== null ? { t, v: pulse } : null, fcnt: fCnt, ...(gws.length ? { gws } : {}) },
+  };
+}
+
+/** Poziție validă în Moldova (cu puțină rezervă); (0, 0) și orice în afară = fără poziție. */
+export const gwPosition = (la: unknown, lo: unknown): [number, number] | null => {
+  const a = num(la), b = num(lo);
+  return a !== null && b !== null && a > 45.3 && a < 48.7 && b > 26.5 && b < 30.4 ? [a, b] : null;
+};
+
+/** Antenele din `rxInfo` (ChirpStack): id = gatewayID (sau numele), cel mult 16 pe mesaj, fără dubluri. */
+export function gatewaysOf(rxInfo: unknown): GwHit[] {
+  if (!Array.isArray(rxInfo)) return [];
+  const out = new Map<string, GwHit>();
+  for (const r of rxInfo.slice(0, 16)) {
+    if (!isObj(r)) continue;
+    const name = typeof r.name === "string" ? r.name.trim().slice(0, 80) : "";
+    const rawId = typeof r.gatewayID === "string" ? r.gatewayID : typeof r.gatewayId === "string" ? r.gatewayId : "";
+    const id = (rawId || name).trim().slice(0, 80);
+    if (!id || id.includes("$") || id.includes(".")) continue;
+    const loc = isObj(r.location) ? r.location : null;
+    const pos = loc ? gwPosition(loc.latitude, loc.longitude) : null;
+    out.set(id, { id, name: name || id, la: pos ? pos[0] : null, lo: pos ? pos[1] : null, rssi: num(r.rssi), snr: num(r.loRaSNR) });
+  }
+  return [...out.values()];
+}

@@ -24,6 +24,7 @@ const ru: Messages = {
     auditLogs: "Журнал аудита",
     deliveryLogs: "Журнал уведомлений",
     readingRoutes: "Маршруты обходов",
+    integration: "Интеграция API",
     tender: "Техническое задание",
     manual: "Руководство пользователя",
     telegram: "Telegram",

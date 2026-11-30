@@ -8,6 +8,11 @@ export function register() {
   if (!process.env.VERCEL) import("./lib/storage").then((m) => m.ensureStorageDirs()).catch((e) => console.error("[startup] folderele de fișiere:", e));
   // Pe Vercel fiecare instanță nouă ar rula interogarea (cold start-uri dese, bază de date partajată): acolo scadențele le aduce la zi cron-ul zilnic.
   if (process.env.VERCEL) return;
+  // INTEGRAREA (POST /api/integration): procesul de fundal care golește „cutia de intrare” cu mesajele primite de la LoRaWAN / antene, inclusiv ce a rămas
+  // dinainte de o repornire. Pornește doar cu INTEGRATION_TOKEN (≥ 24 de caractere); nu blochează pornirea serverului.
+  if ((process.env.INTEGRATION_TOKEN ?? "").trim().length >= 24 && process.env.DATABASE_URL) {
+    import("./lib/services/integration").then((m) => m.startIntegrationWorker()).catch((e) => console.error("[startup] integrarea:", e));
+  }
   setTimeout(() => {
     import("./lib/services/apa-canal-due")
       .then((m) => m.normalizeApaCanalDueDates())

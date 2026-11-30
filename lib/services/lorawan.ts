@@ -212,6 +212,187 @@ export function buildMatcher(rows: CrmRow[], period: string): (lw: LorawanRow) =
   };
 }
 
+type Known = { row: CrmRow; lw: LorawanRow; current: boolean };
+type Existing = {
+  markedBy: Map<string, { volume: number; ts: Date; period: string | null; status: string; updatedAt: Date }>;
+  readBy: Map<string, { value: number; source: string | null }>;
+  lastBefore: Map<string, { value: number; readAt: Date }>;
+};
+/** Ce s-a întâmplat cu fiecare contor din CRM: citire salvată, neschimbată, citire de teren deja făcută (nu se suprascrie), transmisie din altă lună, oră în viitor. */
+export type PlanOutcome = "saved" | "unchanged" | "field" | "stale" | "future";
+
+/**
+ * Calculul (în memorie, fără scrieri) al citirilor și marcajelor LoRaWAN: același pentru extragerea zilnică și pentru mesajele primite pe API (lib/services/integration.ts).
+ * Citirea lunii se salvează doar dacă transmisia e din luna curentă, nu există o citire de teren (cititor / portal) și indexul rotunjit s-a schimbat.
+ */
+function planWrites(known: Known[], ex: Existing, period: string, now: Date, stats: LorawanStats): { readingOps: object[]; markOps: object[]; touched: Set<string>; outcomes: PlanOutcome[] } {
+  const { markedBy, readBy, lastBefore } = ex;
+  const readingOps: object[] = [];
+  const markOps: object[] = [];
+  const touched = new Set<string>();
+  const outcomes: PlanOutcome[] = [];
+  const nowMs = now.getTime();
+  for (const { row, lw, current } of known) {
+    let savedPeriod: string | null = markedBy.get(row.id)?.period ?? null;
+    let outcome: PlanOutcome = "stale";
+    if (current) {
+      const ex = readBy.get(row.id);
+      if (ex && ex.source == null) {
+        stats.skippedField++;
+        outcome = "field";
+      } else if (ex && ex.source === LORAWAN_SOURCE && ex.value === lwIndex(lw.volume)) {
+        stats.unchanged++;
+        savedPeriod = period;
+        outcome = "unchanged";
+      } else if (lw.ts.getTime() > nowMs + 10 * 60_000) {
+        stats.errors++; // ora transmisiei e în viitor (ceasul dispozitivului)
+        outcome = "future";
+      } else {
+        // indexul anterior: cel mai recent între 1C și o citire dintr-o lună dinainte
+        let prev: number | null = row.curr;
+        let prevDate = row.currDate;
+        const lf = lastBefore.get(row.id);
+        if (lf) {
+          const fd = lf.readAt.toISOString().slice(0, 10);
+          if (!prevDate || fd > prevDate) {
+            prev = lf.value;
+            prevDate = fd;
+          }
+        }
+        if (prev != null && lwIndex(lw.volume) < prev) stats.lowerThanPrev++;
+        readingOps.push({
+          q: { meterId: row.id, period },
+          u: {
+            $set: {
+              contor: row.contor, clientId: OID(row.clientId), value: lwIndex(lw.volume), prevValue: prev, readAt: D(lw.ts), lat: null, lng: null, accuracy: null, distanceM: null,
+              userId: null, userName: "LoRaWAN", source: LORAWAN_SOURCE, verifiedAt: null, disputedAt: null, disputeNote: null, updatedAt: D(now),
+            },
+            $setOnInsert: { createdAt: D(now), avgConsum: null },
+          },
+          upsert: true,
+        });
+        stats.saved++;
+        savedPeriod = period;
+        touched.add(row.clientId ?? "");
+        outcome = "saved";
+      }
+    }
+    outcomes.push(outcome);
+    const status = current ? "matched" : "stale";
+    const cur = markedBy.get(row.id);
+    if (!cur || cur.volume !== lw.volume || cur.ts.getTime() !== lw.ts.getTime() || cur.period !== savedPeriod || cur.status !== status) {
+      markOps.push({
+        q: { _id: row.id },
+        u: { $set: { contor: lw.name, clientId: OID(row.clientId), volume: lw.volume, ts: D(lw.ts), period: savedPeriod, status, updatedAt: D(now) }, $setOnInsert: { createdAt: D(now) } },
+        upsert: true,
+      });
+    } else if (nowMs - cur.updatedAt.getTime() > 7 * 86_400_000) {
+      // neschimbat de mult: se reînnoiește „văzut”, ca să nu fie uitat după 45 de zile
+      markOps.push({ q: { _id: row.id }, u: { $set: { updatedAt: D(now) } }, upsert: false });
+    }
+  }
+  return { readingOps, markOps, touched, outcomes };
+}
+
+const emptyStats = (): LorawanStats => ({ received: 0, invalid: 0, duplicates: 0, placeholders: 0, stale: 0, matched: 0, removed: 0, unmatched: 0, noPayer: 0, bySuffix: 0, ambiguous: 0, saved: 0, unchanged: 0, skippedField: 0, lowerThanPrev: 0, errors: 0 });
+
+/** Potrivirea număr LoRaWAN → contoare din CRM, refăcută doar când se schimbă lista de contoare sau luna (pentru API-ul de integrare, apelat des). */
+let matcherCache: { key: string; classify: (lw: LorawanRow) => Classified } | null = null;
+export async function lorawanMatcher(): Promise<(lw: LorawanRow) => Classified> {
+  const snap = await getMeterSnap();
+  const period = currentPeriod();
+  const key = `${snap.version}|${period}`;
+  if (matcherCache?.key !== key) matcherCache = { key, classify: buildMatcher(snap.rows, period) };
+  return matcherCache.classify;
+}
+
+export type IntegrationHit = { id: string; contor: string; clientId: string | null; name: string | null; address: string | null; outcome: PlanOutcome };
+export type IntegrationApply = { kind: Classified["kind"]; hits: IntegrationHit[] };
+
+let indexesChecked = false;
+let lastFlagSync = 0;
+/**
+ * Mesajele primite pe API (`POST /api/integration`) → citirile lunii și marcajele LoRaWAN, cu ACELEAȘI reguli ca extragerea zilnică (planWrites), dar doar pentru contoarele din mesaje.
+ * `dryRun` = doar calcul (pentru „Verifică un mesaj”), fără scrieri. Întoarce, pe număr de contor, rezultatul potrivirii și ce s-a întâmplat cu fiecare contor din CRM.
+ * Aruncă la eroare de bază de date (mesajele rămân în cutia de intrare și se reiau).
+ */
+export async function applyLorawanFromIntegration(rows: LorawanRow[], opts: { dryRun?: boolean } = {}): Promise<{ results: Map<string, IntegrationApply>; stats: LorawanStats }> {
+  const stats = emptyStats();
+  const results = new Map<string, IntegrationApply>();
+  if (DEMO || !rows.length) return { results, stats };
+  const now = new Date();
+  const period = currentPeriod(now);
+  const classify = await lorawanMatcher();
+  const known: Known[] = [];
+  const knownOf = new Map<string, number[]>();
+  for (const lw of rows) {
+    stats.received++;
+    const c = classify(lw);
+    if (c.kind !== "found") {
+      if (c.kind === "placeholder") stats.placeholders++;
+      else if (c.kind === "removed") stats.removed++;
+      else stats.unmatched++;
+      results.set(lw.name, { kind: c.kind, hits: [] });
+      continue;
+    }
+    if (c.viaSuffix) stats.bySuffix++;
+    const current = currentPeriod(lw.ts) === period;
+    if (current) stats.matched++;
+    else stats.stale++;
+    results.set(lw.name, { kind: "found", hits: [] });
+    for (const row of c.hits) {
+      knownOf.set(lw.name, [...(knownOf.get(lw.name) ?? []), known.length]);
+      known.push({ row, lw, current });
+      if (current && !row.clientId) stats.noPayer++;
+    }
+  }
+  if (!known.length) return { results, stats };
+  if (!opts.dryRun && !indexesChecked) {
+    await ensureIndexes();
+    indexesChecked = true;
+  }
+  const ids = [...new Set(known.map((k) => k.row.id))];
+  const [marked, readings, before] = await Promise.all([
+    prisma.lorawanMeter.findMany({ where: { id: { in: ids } }, select: { id: true, volume: true, ts: true, period: true, status: true, updatedAt: true } }),
+    prisma.meterReading.findMany({ where: { period, meterId: { in: ids } }, select: { meterId: true, value: true, source: true } }),
+    prisma.meterReading.findMany({ where: { meterId: { in: ids }, period: { in: [shiftPeriod(period, 1), shiftPeriod(period, 2), shiftPeriod(period, 3)] } }, select: { meterId: true, value: true, readAt: true } }),
+  ]);
+  const markedBy = new Map(marked.map((m) => [m.id, m]));
+  const lastBefore = new Map<string, { value: number; readAt: Date }>();
+  for (const r of before) {
+    const cur = lastBefore.get(r.meterId);
+    if (!cur || r.readAt > cur.readAt) lastBefore.set(r.meterId, r);
+  }
+  const plan = planWrites(known, { markedBy, readBy: new Map(readings.map((r) => [r.meterId, r])), lastBefore }, period, now, stats);
+  for (const [name, idx] of knownOf) {
+    const res = results.get(name);
+    if (!res) continue;
+    for (const i of idx) {
+      const r = known[i].row;
+      res.hits.push({ id: r.id, contor: r.contor, clientId: r.clientId ?? null, name: r.name ?? null, address: r.address ?? null, outcome: plan.outcomes[i] });
+    }
+  }
+  if (opts.dryRun) return { results, stats };
+
+  // întâi citirile, apoi marcajele (un marcaj spune „citirea lunii e salvată”); o eroare aruncă ⇒ mesajele rămân în cutie și se reiau (scrierile sunt idempotente)
+  const deadline = Date.now() + 120_000;
+  const wr = await bulkUpsert("MeterReading", plan.readingOps, deadline);
+  if (wr.failed) throw new Error(`${wr.failed} citiri LoRaWAN nu s-au putut salva`);
+  await bulkUpsert("LorawanMeter", plan.markOps, deadline);
+  for (const id of plan.touched) invalidatePortalClient(id || null); // plătitorul vede imediat citirea în portal
+  // un contor NOU marcat LoRaWAN (sursa din lista de contoare, blocarea citirii manuale, filtrul plătitorilor): lista se reface; altfel nu e nevoie (se reîmprospătează singură la un minut)
+  const fresh = ids.some((id) => !markedBy.has(id));
+  if (fresh) {
+    invalidateLorawanMap();
+    if (Date.now() - lastFlagSync > 60_000) {
+      lastFlagSync = Date.now();
+      await syncPayerFlags().catch((e) => console.error("[lorawan] marcajul plătitorilor:", e));
+    }
+  }
+  if (plan.readingOps.length) diagCache = null;
+  return { results, stats };
+}
+
 export const NOT_ACTIVATED_ERROR = "Extragerea LoRaWAN nu e activată. Activeaz-o din pagina LoRaWAN.";
 
 const isActivated = async () => !!(await prisma.lorawanState.findUnique({ where: { id: STATE_ID }, select: { activatedAt: true } }))?.activatedAt;
@@ -304,63 +485,7 @@ export async function runLorawanSync(trigger: Trigger, opts: { activate?: boolea
 
     await mark("calcul în memorie");
     // totul se calculează în memorie; scrierile pleacă apoi în blocuri
-    const readingOps: object[] = [];
-    const markOps: object[] = [];
-    const touched = new Set<string>();
-    const nowMs = now.getTime();
-    for (const { row, lw, current } of known) {
-      let savedPeriod: string | null = markedBy.get(row.id)?.period ?? null;
-      if (current) {
-        const ex = readBy.get(row.id);
-        if (ex && ex.source == null) {
-          stats.skippedField++;
-        } else if (ex && ex.source === LORAWAN_SOURCE && ex.value === lwIndex(lw.volume)) {
-          stats.unchanged++;
-          savedPeriod = period;
-        } else if (lw.ts.getTime() > nowMs + 10 * 60_000) {
-          stats.errors++; // ora transmisiei e în viitor (ceasul dispozitivului)
-        } else {
-          // indexul anterior: cel mai recent între 1C și o citire dintr-o lună dinainte
-          let prev: number | null = row.curr;
-          let prevDate = row.currDate;
-          const lf = lastBefore.get(row.id);
-          if (lf) {
-            const fd = lf.readAt.toISOString().slice(0, 10);
-            if (!prevDate || fd > prevDate) {
-              prev = lf.value;
-              prevDate = fd;
-            }
-          }
-          if (prev != null && lwIndex(lw.volume) < prev) stats.lowerThanPrev++;
-          readingOps.push({
-            q: { meterId: row.id, period },
-            u: {
-              $set: {
-                contor: row.contor, clientId: OID(row.clientId), value: lwIndex(lw.volume), prevValue: prev, readAt: D(lw.ts), lat: null, lng: null, accuracy: null, distanceM: null,
-                userId: null, userName: "LoRaWAN", source: LORAWAN_SOURCE, verifiedAt: null, disputedAt: null, disputeNote: null, updatedAt: D(now),
-              },
-              $setOnInsert: { createdAt: D(now), avgConsum: null },
-            },
-            upsert: true,
-          });
-          stats.saved++;
-          savedPeriod = period;
-          touched.add(row.clientId ?? "");
-        }
-      }
-      const status = current ? "matched" : "stale";
-      const cur = markedBy.get(row.id);
-      if (!cur || cur.volume !== lw.volume || cur.ts.getTime() !== lw.ts.getTime() || cur.period !== savedPeriod || cur.status !== status) {
-        markOps.push({
-          q: { _id: row.id },
-          u: { $set: { contor: lw.name, clientId: OID(row.clientId), volume: lw.volume, ts: D(lw.ts), period: savedPeriod, status, updatedAt: D(now) }, $setOnInsert: { createdAt: D(now) } },
-          upsert: true,
-        });
-      } else if (nowMs - cur.updatedAt.getTime() > 7 * 86_400_000) {
-        // neschimbat de mult: se reînnoiește „văzut”, ca să nu fie uitat după 45 de zile
-        markOps.push({ q: { _id: row.id }, u: { $set: { updatedAt: D(now) } }, upsert: false });
-      }
-    }
+    const { readingOps, markOps, touched } = planWrites(known, { markedBy, readBy, lastBefore }, period, now, stats);
     // întâi citirile, apoi marcajele (un marcaj spune „citirea lunii e salvată”); la limita de timp se oprește și se salvează ce s-a făcut
     await mark(`scrierea a ${readingOps.length} citiri`);
     const deadline = t0 + BUDGET_MS;
