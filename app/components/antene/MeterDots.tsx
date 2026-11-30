@@ -2,7 +2,7 @@
 
 import L from "leaflet";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { buildClusters, worldSize, type Clusters } from "@/lib/geo";
+import { buildClusters, spotKey, worldSize, type Clusters } from "@/lib/geo";
 import { passes, type GwQuery } from "@/lib/gw-filter";
 import { ACT_COLORS, ACT_SHORT, bandOfLast } from "@/lib/meter-activity";
 import { gwGet } from "./gw-fetch";
@@ -44,6 +44,9 @@ export default function MeterDots({ map, selected, query, onOpen }: { map: L.Map
   const raf = useRef(0);
   /** contorul pe care s-a apăsat (numărul lui, ca să rămână ales și după reîmprospătare) */
   const [picked, setPicked] = useState<string | null>(null);
+  /** grupul de contoare din ACELAȘI loc (aceleași coordonate, ex. un bloc), pe care s-a apăsat: harta nu le mai poate despărți, deci se arată lista lor; + textul de căutare din listă */
+  const [grp, setGrp] = useState<number | null>(null);
+  const [gq, setGq] = useState("");
   // pe telefon legenda pornește strânsă (altfel acoperă harta)
   const [legend, setLegend] = useState(() => typeof window !== "undefined" && !window.matchMedia("(max-width: 640px)").matches);
 
@@ -138,7 +141,9 @@ export default function MeterDots({ map, selected, query, onOpen }: { map: L.Map
         const dist = Math.hypot(cl.x[c] - ox - px, cl.y[c] - oy - py);
         if (dist <= (cl.cnt[c] === 1 ? dotFor(z) : radiusFor(cl.cnt[c])) + 5 && dist < bd) { bd = dist; best = c; }
       }
-      if (best < 0) { setPicked(null); return; }
+      if (best < 0) { setPicked(null); setGrp(null); return; }
+      if (cl.cnt[best] > 1 && z >= NO_CLUSTER_ZOOM) { setPicked(null); setGq(""); setGrp(spotKey(d.p.la[cl.rep[best]], d.p.lo[cl.rep[best]])); return; }
+      setGrp(null);
       if (cl.cnt[best] > 1) { setPicked(null); map.flyTo(map.unproject([cl.x[best], cl.y[best]], z), Math.min(map.getMaxZoom(), z + (z >= NO_CLUSTER_ZOOM ? 1 : 2)), { duration: 0.4 }); return; }
       setPicked(d.p.n[cl.rep[best]]);
     };
@@ -147,6 +152,20 @@ export default function MeterDots({ map, selected, query, onOpen }: { map: L.Map
     return () => { map.off("move zoom viewreset resize zoomend", schedule); map.off("zoomstart", clear); map.off("click", onClick); if (raf.current) cancelAnimationFrame(raf.current); raf.current = 0; clear(); };
   }, [map, schedule]);
 
+  /** contoarele din locul ales (după numărul contorului), pentru lista de grup */
+  const grpList = useMemo(() => {
+    if (grp === null || !data || !view) return null;
+    const out: number[] = [];
+    for (let k = 0; k < view.shown.length; k++) { const i = view.shown[k]; if (spotKey(data.p.la[i], data.p.lo[i]) === grp) out.push(i); }
+    out.sort((a, b) => data.p.n[a].localeCompare(data.p.n[b], "ro", { numeric: true }));
+    return out;
+  }, [grp, data, view]);
+  const grpShown = useMemo(() => {
+    if (!grpList || !data) return [];
+    const q = gq.trim().toLowerCase();
+    return q ? grpList.filter((i) => data.p.n[i].toLowerCase().includes(q)) : grpList;
+  }, [grpList, data, gq]);
+  const GRP_MAX = 300;
   const at = data && picked !== null ? data.p.n.indexOf(picked) : -1;
   const card = data && at >= 0 ? { name: data.p.n[at], gw: data.p.g[at] >= 0 ? data.p.gw[data.p.g[at]].name : null, rssi: data.p.rs[at], last: data.p.a[at], band: bandOfLast(data.p.a[at], data.now) } : null;
   const title = !view ? "" : view.selected ? `${nf.format(view.shown.length)} contoare auzite${view.name ? ` de ${view.name}` : ""}` : `${nf.format(view.shown.length)} contoare pe hartă`;
@@ -154,6 +173,29 @@ export default function MeterDots({ map, selected, query, onOpen }: { map: L.Map
   return (
     <>
       <canvas ref={cvRef} className="gw-meters" aria-hidden="true" />
+      {data && grpList && grpList.length > 0 && (
+        <div className="gw-mcard gw-mgrp" role="dialog" aria-label="Contoarele din acest loc">
+          <button type="button" className="gw-mclose" aria-label="Închide" onClick={() => setGrp(null)}>×</button>
+          <b>{nf.format(grpList.length)} contoare în același loc</b>
+          <input className="gw-mgrp-q" type="search" inputMode="search" placeholder="caută contor" aria-label="Caută contor în listă" value={gq} onChange={(e) => setGq(e.target.value)} />
+          <ul className="gw-mgrp-l">
+            {grpShown.slice(0, GRP_MAX).map((i) => {
+              const band = bandOfLast(data.p.a[i], data.now);
+              return (
+                <li key={data.p.n[i]}>
+                  <button type="button" className="gw-mgrp-b" onClick={() => onOpen(data.p.n[i])} title="Deschide în Contoare">
+                    <span className="gw-adot" style={{ background: ACT_COLORS[band] }} aria-hidden="true" />
+                    <span className="gw-mgrp-n">{data.p.n[i]}</span>
+                    <span className="gw-mgrp-s">{data.p.a[i] > 0 ? `${ACT_SHORT[band]} · ${when(data.p.a[i])}` : "fără activitate"}</span>
+                  </button>
+                </li>
+              );
+            })}
+            {grpShown.length === 0 && <li className="gw-mgrp-s" style={{ padding: "6px 4px" }}>niciun contor cu „{gq}”</li>}
+            {grpShown.length > GRP_MAX && <li className="gw-mgrp-s" style={{ padding: "6px 4px" }}>…încă {nf.format(grpShown.length - GRP_MAX)}; caută după număr ca să îl găsești</li>}
+          </ul>
+        </div>
+      )}
       {card && (
         <div className="gw-mcard" role="dialog" aria-label={`Contor ${card.name}`}>
           <button type="button" className="gw-mclose" aria-label="Închide" onClick={() => setPicked(null)}>×</button>

@@ -63,6 +63,8 @@ export async function trackUplinks(items: UplinkTrack[], now: number): Promise<v
 
 export type ChannelReport = {
   hours: number;
+  /** momentul ultimei resetări a comparației (ms): se numără doar uplink-urile de atunci încolo; null = niciodată resetată */
+  resetAt: number | null;
   /** uplink-uri distincte în perioadă (fără ultimele 10 minute) */
   total: number;
   both: number;
@@ -80,6 +82,24 @@ export type ChannelReport = {
 };
 
 const cache = new Map<number, { at: number; v: ChannelReport }>();
+/** colecția cu mici repere ale integrării; aici ține „resetarea comparației canalelor” (_id `channels_reset`) */
+const META = process.env.INTEGRATION_META_COLLECTION || "integration_meta";
+const RESET_ID = "channels_reset";
+
+async function resetAtOf(): Promise<number | null> {
+  const d = await (await col<Document>(META)).findOne({ _id: RESET_ID as never }, { projection: { at: 1 } });
+  return typeof d?.at === "number" ? d.at : null;
+}
+
+/**
+ * Resetează comparația canalelor: de acum încolo se numără doar uplink-urile primite după acest moment (ex. după ce un canal a fost pornit abia acum, ca perioada în care lipsea să nu apară ca „pierdut”).
+ * Nu șterge nimic: uplink-urile rămân în evidență (deduplicarea merge mai departe), doar comparația pleacă de la zero.
+ */
+export async function resetChannelReport(now: number = Date.now()): Promise<number> {
+  await (await col<Document>(META)).updateOne({ _id: RESET_ID as never }, { $set: { at: now } }, { upsert: true });
+  cache.clear();
+  return now;
+}
 const has = (f: string) => ({ $cond: [{ $ifNull: [`$ch.${f}`, false] }, 1, 0] });
 
 /** Comparația canalelor pe ultimele `hours` ore. Reținută 5 s. */
@@ -87,7 +107,7 @@ export async function channelReport(hours: number): Promise<ChannelReport> {
   const h = [1, 6, 24, 168].includes(hours) ? hours : 24;
   const hit = cache.get(h);
   if (hit && Date.now() - hit.at < 5000) return hit.v;
-  const now = Date.now(), since = now - h * 3_600_000, until = now - SETTLE_MS;
+  const now = Date.now(), resetAt = await resetAtOf(), since = Math.max(now - h * 3_600_000, resetAt ?? 0), until = now - SETTLE_MS;
   const coll = await col<Document>(UPLINKS);
   const settled = { t: { $gte: since, $lte: until } };
   const mismatch = { $expr: { $ne: [has("mqtt"), has("http")] } };
@@ -120,7 +140,7 @@ export async function channelReport(hours: number): Promise<ChannelReport> {
   }
   const last = (r?.last?.[0] ?? {}) as { m?: number; h?: number };
   const v: ChannelReport = {
-    hours: h, total, both, onlyMqtt, onlyHttp,
+    hours: h, resetAt, total, both, onlyMqtt, onlyHttp,
     mqttPct: total ? Math.round(((both + onlyMqtt) / total) * 1000) / 10 : null,
     httpPct: total ? Math.round(((both + onlyHttp) / total) * 1000) / 10 : null,
     lastMqtt: last.m ?? null, lastHttp: last.h ?? null,

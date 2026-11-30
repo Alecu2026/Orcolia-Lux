@@ -259,14 +259,16 @@ export default function MetersManager({
   const actCounts = useMemo(() => {
     if (!ds.rows || !act) return null;
     const c = { total: 0, band: [0, 0, 0, 0] };
-    for (const r of ds.rows) {
+    // numărătoarea ține cont de TOATE celelalte filtre (căutare, sector, status…), mai puțin cel de activitate și sortarea: cifra de pe buton = câte contoare apar în listă când îl alegi
+    const rows = filterMeters(ds.rows, sanitizeMeterFilters({ ...listFilters, activity: "", sort: "" }), null);
+    for (const r of rows) {
       const a = act.of(r);
       if (!a) continue;
       c.total++;
       c.band[bandOfLast(a.last, act.now)]++;
     }
     return c;
-  }, [ds.rows, act]);
+  }, [ds.rows, act, listFilters]);
   const chip = (on: boolean) => `tap inline-flex h-7 cursor-pointer items-center gap-1 rounded-full border px-2.5 ${on ? "border-brand bg-brand/10 font-semibold text-brand" : "border-[var(--color-line)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-2)]"}`;
   const uSectors = useMemo(() => (ds.rows ? distinctSectors(ds.rows) : []), [ds.rows]);
   const uLocs = useMemo(() => (ds.rows ? distinctBy(ds.rows, (r) => addressLocality(r.address)) : []), [ds.rows]);

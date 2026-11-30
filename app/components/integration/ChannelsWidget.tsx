@@ -23,6 +23,7 @@ export default function ChannelsWidget() {
   const [r, setR] = useState<ChannelReport | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [origin, setOrigin] = useState("https://<server>");
+  const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     const t0 = setTimeout(() => setOrigin(window.location.origin), 0);
@@ -49,6 +50,22 @@ export default function ChannelsWidget() {
     };
   }, [hours]);
 
+  /** comparația pornește de la zero (ex. un canal pornit abia acum): se numără doar ce vine de acum încolo */
+  const reset = async () => {
+    if (!window.confirm(t("Resetezi comparația? Se vor număra doar uplink-urile primite de acum încolo. Nu se șterge nimic."))) return;
+    setBusy(true);
+    try {
+      const res = await fetch("/api/integration/channels", { method: "POST" });
+      if (!res.ok) throw new Error("Nu am putut reseta comparația canalelor.");
+      const rep = await fetch(`/api/integration/channels?hours=${hours}`, { cache: "no-store" });
+      if (rep.ok) setR((await rep.json()) as ChannelReport);
+      setErr(null);
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
   const pct = (v: number | null) => (v === null ? "—" : `${v.toLocaleString("ro-RO")} %`);
   const verdict = !r || r.total === 0
     ? t("Încă nu s-au primit uplink-uri pe ambele canale în această perioadă.")
@@ -63,14 +80,18 @@ export default function ChannelsWidget() {
           <h3>{t("Comparație canale: MQTT / HTTP")}</h3>
           <p>{t("Același uplink (devEUI + fCnt + payload) primit pe ambele canale se prelucrează o singură dată. Ultimele 10 minute nu se numără: mesajul poate fi încă în drum.")}</p>
         </div>
+        <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", justifyContent: "flex-end" }}>
+        <button type="button" className="btn" onClick={() => void reset()} disabled={busy} title={t("Pornește comparația de la zero (nu șterge nimic)")}>{t("Resetează comparația")}</button>
         <select className="select" aria-label={t("Perioada")} value={hours} onChange={(e) => setHours(Number(e.target.value))} style={{ height: 34, width: 150 }}>
           <option value={1}>{t("Ultima oră")}</option>
           <option value={6}>{t("Ultimele 6 ore")}</option>
           <option value={24}>{t("Ultimele 24 de ore")}</option>
           <option value={168}>{t("Ultimele 7 zile")}</option>
         </select>
+        </div>
       </header>
       {err && <p className="form-error" role="alert">{t(err)}</p>}
+      {r?.resetAt ? <p className="cell-sub" style={{ whiteSpace: "normal", margin: "0 0 4px" }}>{t("Se numără de la resetare: {date}", { date: when(r.resetAt) })}</p> : null}
       <div className="gw-stats" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(130px, 1fr))" }}>
         <div><b>{r ? nf.format(r.total) : "—"}</b><span>{t("uplink-uri distincte")}</span></div>
         <div><b>{r ? nf.format(r.both) : "—"}</b><span>{t("pe ambele canale")}</span></div>
