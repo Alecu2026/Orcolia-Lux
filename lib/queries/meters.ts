@@ -3,6 +3,7 @@ import { prisma } from "../prisma";
 import { DEMO } from "../demo";
 import { SVC_SEWER, SVC_WATER, type OneCConsumer, type OneCLine, type OneCMeter, type OneCReading } from "../apa-canal-1c";
 import type { MeterStatic } from "../meters";
+import type { ScadaInfo } from "../scada-meters";
 import type { ReadingDto } from "../meter-readings";
 import type { IssueDto } from "../meter-issues";
 
@@ -299,6 +300,8 @@ export type MeterDetail = {
 
 /** Răspunsul rutei de detalii: detaliile contorului + referința facturii curente (pentru „Vezi” / „Editează”). */
 export type MeterDetailResponse = MeterDetail & {
+  /** locația, adresa, antena și poza din SCADA (ThingsBoard), după numărul contorului; null dacă nu e în SCADA */
+  scada: ScadaInfo | null;
   invoice: { id: string; publicToken: string } | null;
   /** ultimele citiri din teren ale contorului (cele mai noi primele) */
   field: ReadingDto[];

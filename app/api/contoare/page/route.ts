@@ -4,6 +4,8 @@ import { prisma } from "@/lib/prisma";
 import { canEditMetrology } from "@/lib/services/metrology-admin";
 import { contractKey } from "@/lib/contract-expiry";
 import { getMeterDetail, type MeterDetail } from "@/lib/queries/meters";
+import type { ScadaInfo } from "@/lib/scada-meters";
+import { getScadaInfo } from "@/lib/services/scada-meters";
 import { getPayerInvoices } from "@/lib/queries/payers";
 import { getMeterSnap } from "@/lib/services/meter-cache";
 import { listMeterReadings } from "@/lib/services/meter-readings";
@@ -20,6 +22,8 @@ const OBJECT_ID = /^[0-9a-f]{24}$/i;
 
 export type MeterPageMeter = {
   detail: MeterDetail | null;
+  /** locația, adresa, antena și poza din SCADA, după numărul contorului; null dacă nu e în SCADA */
+  scada: ScadaInfo | null;
   field: ReadingDto[];
   issues: IssueDto[];
   canManageIssues: boolean;
@@ -86,7 +90,9 @@ export async function GET(req: Request) {
     const wantRow = sp.get("row") === "1";
     const [detail, field, issues, snap, metro] = await Promise.all([getMeterDetail(id, { historyLimit: 120 }), listMeterReadings(id), listMeterIssues(id), wantRow ? getMeterSnap() : Promise.resolve(null), prisma.meterMetrology.findUnique({ where: { meterId: id }, select: { verifiedAt: true } })]);
     const found = snap?.rows.find((r) => r.id === id) ?? null;
-    const body: MeterPageMeter = { detail, field, issues, canManageIssues: can(user, "meters.manage"), metrology: contractKey(metro?.verifiedAt), canEditMetrology: canEditMetrology(user), row: found ? plainMeter(found) : null };
+    // SCADA: o eroare aici nu strică pagina contorului
+    const scada = await getScadaInfo(detail?.meter?.contor ?? found?.contor ?? "").catch(() => null);
+    const body: MeterPageMeter = { detail, scada, field, issues, canManageIssues: can(user, "meters.manage"), metrology: contractKey(metro?.verifiedAt), canEditMetrology: canEditMetrology(user), row: found ? plainMeter(found) : null };
     return Response.json(body, { headers: { "Cache-Control": "private, no-store" } });
   } catch (e) {
     console.error("[contoare-page] eșuat:", e);

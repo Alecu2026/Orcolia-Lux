@@ -2,6 +2,8 @@ import Link from "next/link";
 import { requirePermission } from "@/lib/dal";
 import { getT } from "@/lib/i18n/server-t";
 import { getLorawanStatus } from "@/lib/services/lorawan";
+import { getScadaStatus } from "@/lib/services/scada-meters";
+import ScadaSyncCard from "@/app/components/ScadaSyncCard";
 import LorawanPanel from "@/app/components/LorawanPanel";
 
 export const dynamic = "force-dynamic";
@@ -10,7 +12,7 @@ export const dynamic = "force-dynamic";
 export default async function LorawanPage() {
   const t = await getT();
   const user = await requirePermission("meters.manage");
-  const status = await getLorawanStatus();
+  const [status, scada] = await Promise.all([getLorawanStatus(), getScadaStatus()]);
   return (
     <div className="mx-auto w-full max-w-3xl">
       <div className="mb-3 flex flex-wrap items-start justify-between gap-3">
@@ -30,6 +32,7 @@ export default async function LorawanPage() {
         </div>
       </div>
       <LorawanPanel initial={status} />
+      <ScadaSyncCard initial={scada} />
     </div>
   );
 }

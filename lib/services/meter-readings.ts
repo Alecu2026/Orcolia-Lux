@@ -10,6 +10,7 @@ import { invalidatePortalClient } from "../portal-cache";
 import { isEstimatedSource } from "../meters";
 import { queueReadingVerification } from "./reading-verify";
 import { getLorawanMap } from "./lorawan-map";
+import { scadaGeoLookup } from "./scada-meters";
 import { LORAWAN_SOURCE } from "../lorawan";
 import { deleteStored } from "../storage";
 import type { FieldList } from "../meter-routes";
@@ -113,7 +114,7 @@ export async function getFieldList(periodArg?: string | null): Promise<FieldList
   const nowPeriod = currentPeriod();
   const period = periodArg && /^\d{4}-(0[1-9]|1[0-2])$/.test(periodArg) && periodArg <= nowPeriod ? periodArg : nowPeriod;
   if (DEMO) return { period, rows: [], routes: [] };
-  const [snap, lw, recent, locs, routes, openIssues] = await Promise.all([
+  const [snap, lw, recent, locs, routes, openIssues, scada] = await Promise.all([
     getMeterSnap(),
     getLorawanMap(),
     // luna aceasta + cele două dinainte: citirile din teren mai noi decât indexul din 1C
@@ -126,6 +127,8 @@ export async function getFieldList(periodArg?: string | null): Promise<FieldList
     listRoutes(),
     // neregulile deschise (cea mai nouă pe contor): marcaj în listă
     prisma.meterIssue.findMany({ where: { resolvedAt: null }, select: { meterId: true, kind: true, reportedAt: true }, orderBy: { reportedAt: "asc" } }),
+    // locația și adresa din SCADA (ThingsBoard) pentru contoarele LoRaWAN; fără SCADA configurat nu schimbă nimic
+    scadaGeoLookup(),
   ]);
   const issueBy = new Map(openIssues.map((i) => [i.meterId, i.kind]));
   const locBy = new Map(locs.map((l) => [l.meterId, l]));
@@ -152,9 +155,12 @@ export async function getFieldList(periodArg?: string | null): Promise<FieldList
     const fieldAddr = !r.address && loc?.address ? loc.address : null;
     const useField = fb && (!r.currDate || (fbDate ?? "") > r.currDate);
     // Locația afișată: cea salvată pentru contor; altfel GPS-ul citirii de luna aceasta sau al ultimei citiri (citirile făcute înainte să existe „locația contorului”)
-    const geo = loc?.lat != null && loc.lng != null ? loc : cur?.lat != null && cur.lng != null ? cur : fb?.lat != null && fb.lng != null ? fb : null;
+    const savedGeo = loc?.lat != null && loc.lng != null ? loc : cur?.lat != null && cur.lng != null ? cur : fb?.lat != null && fb.lng != null ? fb : null;
+    // contor LoRaWAN fără GPS din teren (sau fără adresă): poziția și adresa de montare din SCADA; locația din teren / adresa din 1C rămân întâi
+    const sc = lw.map.has(r.id) && (!savedGeo || (!r.address && !fieldAddr)) ? scada(r.contor) : null;
+    const geo = savedGeo ?? (sc?.la != null && sc.lo != null ? { lat: sc.la, lng: sc.lo, accuracy: null } : null);
     return [
-      r.id, r.contor, r.name, r.address || fieldAddr,
+      r.id, r.contor, r.name, r.address || fieldAddr || sc?.addr || null,
       useField ? fb.value : r.curr, useField ? fbDate : r.currDate,
       cur ? cur.value : null, cur ? cur.readAt.getTime() : null, cur?.photoUrl ? 1 : 0,
       cur ? cur.userName : null, cur ? cur.distanceM : null, cur && cur.lat != null && cur.lng != null ? 1 : 0,

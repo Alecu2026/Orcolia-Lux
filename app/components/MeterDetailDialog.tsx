@@ -10,6 +10,7 @@ import { IconX } from "./icons";
 import ReadingForm from "./ReadingForm";
 import MeterIssuesPanel from "./MeterIssuesPanel";
 import MetrologyEditor from "./MetrologyEditor";
+import MeterScadaSection from "./MeterScadaSection";
 import { currentPeriod, type ReadingDto } from "@/lib/meter-readings";
 import { LORAWAN_LABEL } from "@/lib/lorawan";
 import { useLocale, useT } from "@/lib/i18n/context";
@@ -174,6 +175,12 @@ export default function MeterDetailDialog({
           <Item label={t("Perioada în registrul 1C")} value={dmy(m?.perioada)} loading={pending} />
           <Item label={t("Sursa datelor")} value={row.source === "axioma" ? "Axioma" : "1C"} />
         </Section>
+
+        {detail?.scada && (
+          <div className="mb-2.5">
+            <MeterScadaSection scada={detail.scada} />
+          </div>
+        )}
 
         {hasSub && m && (
           <Section title={t("Sub-abonat / sub-contor (1C)")}>

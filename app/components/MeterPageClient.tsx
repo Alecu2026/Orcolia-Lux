@@ -10,6 +10,7 @@ import InvoiceViewButton from "./InvoiceViewButton";
 import MeterMonthView from "./MeterMonthView";
 import { Item, Section, Skeleton } from "./MeterBits";
 import MeterIssuesPanel from "./MeterIssuesPanel";
+import MeterScadaSection from "./MeterScadaSection";
 import MetrologyEditor from "./MetrologyEditor";
 import { IconChevronLeft } from "./icons";
 import { useMeterDataset } from "./useMeterDataset";
@@ -195,6 +196,7 @@ export default function MeterPageClient({
               <Item label={t("Perioada în registrul 1C")} value={dmy(m?.perioada)} loading={metaLoading} />
               <Item label={t("Sursa datelor")} value={row.source === "axioma" ? "Axioma" : "1C"} />
             </Section>
+            <MeterScadaSection scada={meter?.scada} />
             {hasSub && m && (
               <Section title={t("Sub-abonat / sub-contor (1C)")}>
                 <Item label={t("Sub-abonat")} value={m.subAbonat} />
