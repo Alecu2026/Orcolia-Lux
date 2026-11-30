@@ -28,7 +28,7 @@ export const NAV_META: NavMeta[] = [
   { href: "/admin/audit-logs", labelKey: "auditLogs", perm: "audit.view" },
   { href: "/admin/jurnal-notificari", labelKey: "deliveryLogs", perm: "audit.view" },
   { href: "/admin/rute-citiri", labelKey: "readingRoutes", perm: "meters.manage" },
-  { href: "/integration", labelKey: "integration", perm: "meters.manage" },
+  { href: "/integration", labelKey: "integration", perm: "audit.view" },
   { href: "/contract", labelKey: "tender", perm: "users.manage" },
   { href: "/manual", labelKey: "manual", perm: "manual.view" },
   { href: "/telegram", labelKey: "telegram" },

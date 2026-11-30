@@ -1,6 +1,6 @@
 import Link from "next/link";
 import type { Metadata } from "next";
-import { requirePermission } from "@/lib/dal";
+import { requireSuperAdmin } from "@/lib/dal";
 import { getT } from "@/lib/i18n/server-t";
 import { integrationCan } from "@/lib/integration-guard";
 import IntegrationPanel from "@/app/components/integration/IntegrationPanel";
@@ -10,11 +10,11 @@ export const metadata: Metadata = { title: "Integrare API" };
 
 /**
  * Integrare API: mesajele primite direct de la rețeaua LoRaWAN / antene pe `POST /api/integration` (stare pe secundă, cutia de intrare, mesaje păstrate, verificare),
- * același modul ca în moldovagaz. Acces: „Administrare contoare” (ca pagina LoRaWAN); curățarea și resetarea: doar administratorii.
+ * același modul ca în moldovagaz. Acces: DOAR super-administratorul (pagina, rutele API, curățarea și resetarea).
  */
 export default async function IntegrationPage() {
   const t = await getT();
-  const user = await requirePermission("meters.manage");
+  const user = await requireSuperAdmin();
   return (
     <div className="mx-auto w-full max-w-[1600px]">
       <div className="mb-3 flex flex-wrap items-start justify-between gap-3">

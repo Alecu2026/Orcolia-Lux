@@ -1,21 +1,17 @@
 import "server-only";
 import { getCurrentUser, type CurrentUser } from "./dal";
-import { can } from "./permissions";
 
 /**
- * Accesul la pagina Integrare API și la rutele ei de citire / administrare (răspunde cu JSON, nu cu redirect):
- *  - „view” / „edit” (vezi starea, reia datele păstrate): permisiunea „Administrare contoare” (meters.manage), ca pagina LoRaWAN;
- *  - „delete” (șterge datele păstrate, resetează verificarea continuității): doar administratorii.
+ * Accesul la pagina Integrare API și la rutele ei de citire / administrare (răspunde cu JSON, nu cu redirect): DOAR super-administratorul,
+ * pentru toate acțiunile (vezi starea, reia datele păstrate, șterge datele păstrate, resetează verificarea continuității).
  * Ruta de primire `POST /api/integration` NU trece pe aici: are tokenul ei (INTEGRATION_TOKEN).
  */
 export type IntegrationAction = "view" | "edit" | "delete";
 export type Guard = { user: CurrentUser } | { res: Response };
 
-export const isIntegrationAdmin = (u: Pick<CurrentUser, "role" | "permissions">): boolean => u.role === "ADMIN" || u.permissions.includes("admin");
-
-export function integrationCan(u: CurrentUser): { view: boolean; edit: boolean; delete: boolean } {
-  const view = can(u, "meters.manage");
-  return { view, edit: view, delete: view && isIntegrationAdmin(u) };
+export function integrationCan(u: Pick<CurrentUser, "isSuperAdmin">): { view: boolean; edit: boolean; delete: boolean } {
+  const ok = u.isSuperAdmin === true;
+  return { view: ok, edit: ok, delete: ok };
 }
 
 export async function integrationGuard(action: IntegrationAction = "view"): Promise<Guard> {
