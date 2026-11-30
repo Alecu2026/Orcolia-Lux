@@ -4,14 +4,16 @@ import { getScadaPhoto } from "@/lib/services/scada-meters";
 
 export const dynamic = "force-dynamic";
 
-/** Poza unui contor din SCADA (convertită în WebP, ≈25 KB), doar pentru utilizatorii care văd contoarele. Pozele nu sunt publice: se servesc numai după autentificare. */
+/** Poza unui contor din SCADA (WebP): fără `n` poza principală (≈25 KB); cu `?n=` a n-a poză din galerie, de la cea mai veche (≈65 KB). Doar pentru utilizatorii care văd contoarele. Pozele nu sunt publice: se servesc numai după autentificare. */
 export async function GET(req: Request) {
   const user = await getCurrentUser();
   if (!user) return Response.json({ error: "Autentificare necesară." }, { status: 401 });
   if (!can(user, "payers.view")) return Response.json({ error: "Fără permisiune." }, { status: 403 });
-  const key = new URL(req.url).searchParams.get("key") ?? "";
+  const q = new URL(req.url).searchParams, key = q.get("key") ?? "";
+  const nRaw = q.get("n"), n = nRaw === null ? null : /^[0-9]{1,3}$/.test(nRaw) ? Number(nRaw) : -1;
+  if (n === -1) return Response.json({ error: "Poza nu există." }, { status: 404 });
   try {
-    const buf = await getScadaPhoto(key);
+    const buf = await getScadaPhoto(key, n);
     if (!buf) return Response.json({ error: "Poza nu există." }, { status: 404 });
     return new Response(new Uint8Array(buf), { headers: { "Content-Type": buf.subarray(8, 12).toString("latin1") === "WEBP" ? "image/webp" : "image/jpeg", "Cache-Control": "private, max-age=3600", "Content-Length": String(buf.length) } });
   } catch (e) {

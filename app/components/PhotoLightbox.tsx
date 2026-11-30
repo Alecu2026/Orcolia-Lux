@@ -15,9 +15,17 @@ const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
  * Poza pe tot ecranul, într-o fereastră separată: se mărește cu rotița, cu butoanele +/−, cu dublu click / dublu tap sau ciupind cu două degete, și se mută trăgând.
  * Se închide cu Esc, cu butonul X sau apăsând pe fundal. Se randează în `document.body`, deasupra oricărei alte ferestre.
  */
-export default function PhotoLightbox({ src, alt, caption, onClose }: { src: string; alt: string; caption?: string; onClose: () => void }) {
+export type LightboxItem = { src: string; caption?: string };
+
+export default function PhotoLightbox({ items, start = 0, alt, onClose }: { items: LightboxItem[]; start?: number; alt: string; onClose: () => void }) {
   const t = useT();
   const [view, setView] = useState<View>(FIT);
+  const [idx, setIdx] = useState(Math.min(Math.max(0, start), Math.max(0, items.length - 1)));
+  const cur = items[idx] ?? items[0];
+  /** poza următoare / anterioară: zoom-ul revine la mărimea inițială */
+  const go = useCallback((to: number) => {
+    setIdx((i) => { const n = Math.min(items.length - 1, Math.max(0, to)); if (n !== i) setView(FIT); return n; });
+  }, [items.length]);
   const [drag, setDrag] = useState(false);
   const stageRef = useRef<HTMLDivElement>(null);
   const imgRef = useRef<HTMLImageElement>(null);
@@ -49,10 +57,12 @@ export default function PhotoLightbox({ src, alt, caption, onClose }: { src: str
       else if (e.key === "+" || e.key === "=") zoomAt(1.4);
       else if (e.key === "-") zoomAt(1 / 1.4);
       else if (e.key === "0") setView(FIT);
+      else if (e.key === "ArrowRight") go(idx + 1);
+      else if (e.key === "ArrowLeft") go(idx - 1);
     };
     window.addEventListener("keydown", onKey, true);
     return () => { window.removeEventListener("keydown", onKey, true); document.documentElement.style.overflow = prevOverflow; };
-  }, [onClose, zoomAt]);
+  }, [onClose, zoomAt, go, idx]);
 
   // rotița trebuie să poată opri derularea paginii (ascultător ne-pasiv)
   useEffect(() => {
@@ -120,7 +130,7 @@ export default function PhotoLightbox({ src, alt, caption, onClose }: { src: str
   return createPortal(
     <div className="fixed inset-0 z-[100] flex flex-col bg-black/95" role="dialog" aria-modal="true" aria-label={alt}>
       <div className="flex items-center gap-2 px-3 py-2 text-white" style={{ paddingTop: "max(8px, env(safe-area-inset-top))" }}>
-        <div className="min-w-0 flex-1 truncate text-sm">{caption || alt}</div>
+        <div className="min-w-0 flex-1 truncate text-sm">{items.length > 1 ? `${idx + 1} / ${items.length} · ` : ""}{cur.caption || alt}</div>
         <button type="button" className={btn} onClick={() => zoomAt(1 / 1.5)} disabled={view.s <= MIN} aria-label={t("Micșorează")} title={t("Micșorează")}>−</button>
         <button type="button" className="hidden h-10 min-w-14 rounded-lg bg-white/10 px-2 text-sm tabular-nums text-white hover:bg-white/20 sm:block" onClick={() => setView(FIT)} title={t("Mărime inițială")}>{Math.round(view.s * 100)}%</button>
         <button type="button" className={btn} onClick={() => zoomAt(1.5)} disabled={view.s >= MAX} aria-label={t("Mărește")} title={t("Mărește")}>+</button>
@@ -139,13 +149,28 @@ export default function PhotoLightbox({ src, alt, caption, onClose }: { src: str
         {/* eslint-disable-next-line @next/next/no-img-element -- poza e servită autentificat de aplicație */}
         <img
           ref={imgRef}
-          src={src}
+          key={cur.src}
+          src={cur.src}
           alt={alt}
           draggable={false}
           className="absolute left-1/2 top-1/2 max-h-full max-w-full object-contain"
           style={{ transform: `translate(-50%, -50%) translate(${view.x}px, ${view.y}px) scale(${view.s})`, transition: drag ? "none" : "transform 80ms ease-out" }}
         />
       </div>
+      {items.length > 1 && (
+        <div className="flex items-center gap-2 px-3 py-2">
+          <button type="button" className="tap grid size-9 shrink-0 place-items-center rounded-lg bg-white/10 text-lg text-white hover:bg-white/20 disabled:opacity-40" onClick={() => go(idx - 1)} disabled={idx === 0} aria-label={t("Poza anterioară")}>‹</button>
+          <div className="flex min-w-0 flex-1 gap-2 overflow-x-auto" role="tablist" aria-label={t("Pozele contorului")}>
+            {items.map((it, i) => (
+              <button key={it.src} type="button" role="tab" aria-selected={i === idx} aria-label={`${t("Poza")} ${i + 1}`} onClick={() => go(i)} className={`h-14 w-14 shrink-0 overflow-hidden rounded-md border-2 ${i === idx ? "border-white" : "border-transparent opacity-60 hover:opacity-100"}`}>
+                {/* eslint-disable-next-line @next/next/no-img-element -- poza e servită autentificat de aplicație */}
+                <img src={it.src} alt="" loading="lazy" className="h-full w-full object-cover" draggable={false} />
+              </button>
+            ))}
+          </div>
+          <button type="button" className="tap grid size-9 shrink-0 place-items-center rounded-lg bg-white/10 text-lg text-white hover:bg-white/20 disabled:opacity-40" onClick={() => go(idx + 1)} disabled={idx === items.length - 1} aria-label={t("Poza următoare")}>›</button>
+        </div>
+      )}
       <div className="px-3 pb-2 text-center text-[11px] text-white/60" style={{ paddingBottom: "max(8px, env(safe-area-inset-bottom))" }}>
         {t("Rotiță, dublu click sau două degete = mărire; trage ca să muți poza.")}
       </div>

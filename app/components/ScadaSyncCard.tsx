@@ -78,6 +78,12 @@ export default function ScadaSyncCard({ initial }: { initial: ScadaStatus }) {
         {st.lastPhotoAt ? ` · ${when(st.lastPhotoAt)}` : ""}
       </p>
       {st.lastPhotoMessage && <p className="mt-1 text-xs text-ink-soft">{st.lastPhotoMessage}</p>}
+      {(st.galleryMeters > 0 || st.galleryLeft > 0 || st.lastGalleryMessage) && (
+        <p className="mt-1 text-xs text-ink-soft">
+          {t("Galerie (toate pozele din istoric)")}: {t("{n} contoare cu galerie, {p} poze", { n: nf(st.galleryMeters), p: nf(st.galleryPhotos) })} · {t("de adus: {n}", { n: nf(st.galleryLeft) })}{st.galleryRunning ? ` · ${t("se aduc acum")}` : ""}
+          {st.lastGalleryMessage ? ` — ${st.lastGalleryMessage}` : ""}
+        </p>
+      )}
       <div className="mt-3 flex flex-wrap gap-2">
         <button type="button" className={btn} onClick={() => void run("data")} disabled={!!busy || st.running || !st.configured}>
           {st.running ? t("Se sincronizează…") : t("Sincronizează acum")}

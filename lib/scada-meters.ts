@@ -52,6 +52,8 @@ export type ScadaDoc = {
   km: number | null;
   /** poza: id-ul fișierului din stocarea privată și momentul pozei (ms) */
   photo?: { id: string; at: number } | null;
+  /** galeria: TOATE pozele din istoricul SCADA (de la cea mai veche), aduse o singură dată; `gn` = momentul aducerii (lipsă = încă neadusă) */
+  gal?: { id: string; at: number }[];
   syncedAt: number;
 };
 
@@ -66,6 +68,8 @@ export type ScadaInfo = {
   gw: { name: string; rssi: number | null; snr: number | null; km: number | null; at: number } | null;
   hasPhoto: boolean;
   photoAt: number | null;
+  /** momentele pozelor din galerie (de la cea mai veche), în ordinea în care se cer cu `?n=`; gol = nu e adusă / nu există */
+  gallery: number[];
 };
 
 export const toInfo = (d: ScadaDoc): ScadaInfo => ({
@@ -78,6 +82,7 @@ export const toInfo = (d: ScadaDoc): ScadaInfo => ({
   gw: d.gw ? { name: d.gw.name, rssi: d.gw.rssi, snr: d.gw.snr, km: d.km, at: d.gw.at } : null,
   hasPhoto: !!d.photo,
   photoAt: d.photo?.at ?? null,
+  gallery: (d.gal ?? []).map((x) => x.at),
 });
 
 /** Cheile cerute la SCADA pentru fiecare contor: DOAR câmpuri nesecrete (cheile de rețea — AppKey, NwkSKey, AppSKey, EncryptionKey — nu se cer și nu se păstrează niciodată). */

@@ -6,7 +6,7 @@ import sharp from "sharp";
 import { DEMO } from "../demo";
 import { col } from "../mongo-raw";
 import { SCADA_KEYS, scadaKeysFor, toDoc, toInfo, type ScadaDoc, type ScadaInfo } from "../scada-meters";
-import { latestTimeseries, queryDevices, scadaConfigured } from "../scada-tb";
+import { latestTimeseries, queryDevices, scadaConfigured, timeseriesPage } from "../scada-tb";
 import { deletePrivate, publicRoot, readPrivate, storePrivate } from "../storage";
 
 /**
@@ -24,6 +24,13 @@ const STATE_ID = "main";
 const PHOTO_FOLDER = "scada";
 const PHOTO_MAX_PX = Number(process.env.SCADA_PHOTO_MAX_PX) > 0 ? Number(process.env.SCADA_PHOTO_MAX_PX) : 800;
 const PHOTO_CONCURRENCY = 3;
+/** galeria (toate pozele din istoric): mai mari decât poza principală, ca să se poată citi indexul la zoom; ≈65 KB fiecare */
+const GAL_MAX_PX = Number(process.env.SCADA_GALLERY_MAX_PX) > 0 ? Number(process.env.SCADA_GALLERY_MAX_PX) : 1280;
+const GAL_QUALITY = Number(process.env.SCADA_GALLERY_QUALITY) >= 30 ? Math.min(95, Number(process.env.SCADA_GALLERY_QUALITY)) : 75;
+const GAL_CONCURRENCY = 2;
+/** poze cerute o dată (4 × ≈5 MB): răspunsurile rămân de câteva zeci de MB */
+const GAL_PAGE = 4;
+const GAL_MAX_PAGES = 12;
 const PHOTO_PAUSE_MS = 150;
 const PHOTO_MIN_FREE_GB = Number(process.env.SCADA_PHOTO_MIN_FREE_GB) >= 0 ? Number(process.env.SCADA_PHOTO_MIN_FREE_GB) : 3;
 /** după atâtea erori la același contor, poza lui nu se mai cere */
@@ -35,15 +42,16 @@ const PHOTO_TICK_BUDGET_MS = 3 * 60_000;
 
 const deviceTypes = (): string[] => (process.env.SCADA_DEVICE_TYPES || "ACCahul_AXIOMA_W1_DP").split(",").map((s) => s.trim()).filter(Boolean);
 
-type St = { running: boolean; photoRunning: boolean; cache: { at: number; geo: Map<string, { la: number | null; lo: number | null; addr: string | null }> } | null };
+type St = { running: boolean; photoRunning: boolean; galleryRunning: boolean; cache: { at: number; geo: Map<string, { la: number | null; lo: number | null; addr: string | null }> } | null };
 const g = globalThis as unknown as { __scada?: St };
-const st = (): St => (g.__scada ??= { running: false, photoRunning: false, cache: null });
+const st = (): St => (g.__scada ??= { running: false, photoRunning: false, galleryRunning: false, cache: null });
 
 export type ScadaState = {
   lastRunAt: number | null; lastOk: boolean; lastTrigger: string; message: string; lastRunDay: string;
   lastPhotoAt: number | null; lastPhotoMessage: string;
+  lastGalleryAt: number | null; lastGalleryMessage: string;
 };
-const emptyState = (): ScadaState => ({ lastRunAt: null, lastOk: true, lastTrigger: "", message: "", lastRunDay: "", lastPhotoAt: null, lastPhotoMessage: "" });
+const emptyState = (): ScadaState => ({ lastRunAt: null, lastOk: true, lastTrigger: "", message: "", lastRunDay: "", lastPhotoAt: null, lastPhotoMessage: "", lastGalleryAt: null, lastGalleryMessage: "" });
 
 async function readState(): Promise<ScadaState> {
   const d = await (await col<Document>(STATE_COLLECTION)).findOne({ _id: STATE_ID as never });
@@ -91,8 +99,12 @@ export async function syncScadaData(trigger: "timer" | "manual"): Promise<SyncRe
     let removed = 0;
     const known = await coll.estimatedDocumentCount();
     if (total >= 1000 && total >= known * 0.5) {
-      const stale = await coll.find({ syncedAt: { $lt: t0 } }, { projection: { photo: 1 } }).toArray();
-      for (const d of stale) if ((d as unknown as ScadaDoc).photo?.id) await deletePrivate((d as unknown as ScadaDoc).photo!.id).catch(() => {});
+      const stale = await coll.find({ syncedAt: { $lt: t0 } }, { projection: { photo: 1, gal: 1 } }).toArray();
+      for (const d of stale) {
+        const x = d as unknown as ScadaDoc;
+        if (x.photo?.id) await deletePrivate(x.photo.id).catch(() => {});
+        for (const p of x.gal ?? []) await deletePrivate(p.id).catch(() => {});
+      }
       if (stale.length) removed = (await coll.deleteMany({ _id: { $in: stale.map((x) => x._id) } as never })).deletedCount ?? 0;
     }
     s.cache = null;
@@ -120,10 +132,10 @@ async function freeGb(): Promise<number | null> {
 }
 
 /** Poza din SCADA (data URL, de obicei JPEG de 3072×4096 și 4–5 MB) → WebP micșorat (≈25 KB, de ~180 ori mai mic). null dacă nu e o imagine. */
-async function shrink(value: string): Promise<Buffer | null> {
+async function shrink(value: string, px: number = PHOTO_MAX_PX, quality = 55): Promise<Buffer | null> {
   const m = /^data:image\/(?:jpeg|png|webp);base64,(.+)$/s.exec(value);
   if (!m) return null;
-  return sharp(Buffer.from(m[1], "base64"), { failOn: "none" }).rotate().resize({ width: PHOTO_MAX_PX, height: PHOTO_MAX_PX, fit: "inside", withoutEnlargement: true }).webp({ quality: 55, effort: 5, smartSubsample: true }).toBuffer();
+  return sharp(Buffer.from(m[1], "base64"), { failOn: "none" }).rotate().resize({ width: px, height: px, fit: "inside", withoutEnlargement: true }).webp({ quality, effort: 5, smartSubsample: true }).toBuffer();
 }
 
 /** contoarele a căror poză încă trebuie cerută: n-au poză, SCADA n-a spus „nu există” și n-au dat eroare de prea multe ori */
@@ -200,6 +212,90 @@ export async function pullScadaPhotos(opts: { budgetMs?: number; limit?: number 
   }
 }
 
+/** contoarele a căror galerie (toate pozele din istoric) încă trebuie adusă: n-au galerie și n-au dat eroare de prea multe ori */
+const GAL_NEEDED: Document = { gn: { $exists: false }, ge: { $not: { $gte: PHOTO_MAX_ERRORS } } };
+
+export type GalleryResult = { ok: true; message: string; meters: number; photos: number; errors: number; remaining: number } | { ok: false; error: string };
+
+/**
+ * Aduce, O SINGURĂ DATĂ, TOATE pozele din istoricul fiecărui contor din SCADA (de obicei 5–10: setul făcut la montare), convertite în WebP (1280 px, calitate 75, ≈65 KB). Se cer câte 4 odată, de la cea mai veche,
+ * iar contorul se salvează doar când i-au venit toate (o eroare nu lasă o galerie pe jumătate). Cel mult `budgetMs` pe rulare, apoi continuă la următoarea pornire; 2 contoare în paralel, cu pauză.
+ * Aceleași opriri ca la poza principală: disc aproape plin (SCADA_PHOTO_MIN_FREE_GB) sau SCADA care nu răspunde (20 de erori la rând). Când nu mai e nimic de adus nu pleacă nicio cerere.
+ */
+export async function pullScadaGallery(opts: { budgetMs?: number; limit?: number } = {}): Promise<GalleryResult> {
+  if (DEMO) return { ok: false, error: "Mod demo." };
+  if (!scadaConfigured()) return { ok: false, error: "Lipsesc SCADA_URL / SCADA_USER / SCADA_PASS în configurația serverului." };
+  const s = st();
+  if (s.galleryRunning) return { ok: false, error: "Se aduc deja pozele din istoric." };
+  s.galleryRunning = true;
+  const t0 = Date.now(), budget = opts.budgetMs ?? PHOTO_TICK_BUDGET_MS, limit = opts.limit ?? Infinity;
+  let meters = 0, photos = 0, errors = 0, consecutive = 0, why = "";
+  try {
+    const coll = await col<Document>(SCADA_COLLECTION);
+    const failed = new Set<string>();
+    const need = (): Document => ({ ...GAL_NEEDED, _id: { $nin: [...failed] } as never });
+    if (!(await coll.countDocuments(need(), { limit: 1 }))) return { ok: true, message: "Nu mai e nicio galerie de adus.", meters: 0, photos: 0, errors: 0, remaining: 0 };
+    const once = async (d: ScadaDoc): Promise<void> => {
+      const stored: string[] = [];
+      try {
+        const imgs: { at: number; buf: Buffer }[] = [];
+        let from = 0;
+        for (let page = 0; page < GAL_MAX_PAGES; page++) {
+          const pts = await timeseriesPage(d.tb, "images", from, Date.now(), GAL_PAGE);
+          for (const p of pts) {
+            const buf = await shrink(String(p.value), GAL_MAX_PX, GAL_QUALITY).catch(() => null); // o imagine ilizibilă se sare
+            if (buf) imgs.push({ at: p.ts, buf });
+          }
+          if (pts.length < GAL_PAGE) break;
+          from = pts[pts.length - 1].ts + 1;
+        }
+        const gal: { id: string; at: number }[] = [];
+        for (const im of imgs) {
+          const f = await storePrivate(PHOTO_FOLDER, im.buf, `${d._id}-${im.at}.webp`);
+          stored.push(f.id);
+          gal.push({ id: f.id, at: im.at });
+        }
+        await coll.updateOne({ _id: d._id as never }, { $set: { gal, gn: Date.now() }, $unset: { ge: "" } });
+        meters++;
+        photos += gal.length;
+        consecutive = 0;
+      } catch (e) {
+        errors++;
+        consecutive++;
+        failed.add(d._id);
+        for (const id of stored) await deletePrivate(id).catch(() => {}); // fără galerie pe jumătate
+        await coll.updateOne({ _id: d._id as never }, { $inc: { ge: 1 } }).catch(() => {});
+        if (errors <= 3) console.error(`[scada] galeria contorului ${d._id}:`, e instanceof Error ? e.message : e);
+      }
+    };
+    outer: while (Date.now() - t0 < budget && meters + errors < limit && consecutive < 20) {
+      const free = await freeGb();
+      if (free !== null && free < PHOTO_MIN_FREE_GB) { why = ` Oprit: pe disc au rămas doar ${free.toFixed(1)} GB liberi (minimum ${PHOTO_MIN_FREE_GB}).`; break; }
+      const batch = (await coll.find(need()).sort({ _id: 1 }).limit(40).toArray()) as unknown as ScadaDoc[];
+      if (!batch.length) break;
+      for (let i = 0; i < batch.length; i += GAL_CONCURRENCY) {
+        if (Date.now() - t0 >= budget || consecutive >= 20) break outer;
+        await Promise.all(batch.slice(i, i + GAL_CONCURRENCY).map(once));
+        await new Promise((r) => setTimeout(r, PHOTO_PAUSE_MS));
+      }
+    }
+    if (consecutive >= 20) why = " Oprit: SCADA nu răspunde (20 de erori la rând).";
+    const remaining = await coll.countDocuments(need());
+    s.cache = null;
+    const message = `${meters} contoare cu galerie (${photos} poze) aduse${errors ? `, ${errors} erori` : ""}; au mai rămas ${remaining} contoare.${why} (${((Date.now() - t0) / 1000).toFixed(0)} s)`;
+    await saveState({ lastGalleryAt: Date.now(), lastGalleryMessage: message });
+    if (meters || errors) console.log(`[scada] ${message}`);
+    return { ok: true, message, meters, photos, errors, remaining };
+  } catch (e) {
+    const error = e instanceof Error ? e.message : String(e);
+    console.error("[scada] aducerea galeriei a eșuat:", error);
+    await saveState({ lastGalleryAt: Date.now(), lastGalleryMessage: error.slice(0, 300) }).catch(() => {});
+    return { ok: false, error };
+  } finally {
+    s.galleryRunning = false;
+  }
+}
+
 /** Apelată din temporizatorul serverului (în fiecare minut). Din SCADA se aduce totul O SINGURĂ DATĂ: datele doar cât nu există încă nimic (o rulare eșuată se reîncearcă după 30 de minute),
  *  iar pozele (dacă SCADA_PHOTO_PULL e setat) până se termină. După aceea nu mai pleacă nicio cerere; „Sincronizează acum” rămâne pentru o aducere cerută de om. */
 export async function checkScadaSchedule(now: Date = new Date()): Promise<void> {
@@ -210,7 +306,10 @@ export async function checkScadaSchedule(now: Date = new Date()): Promise<void> 
     const state = await readState();
     if (state.lastRunAt === null || now.getTime() - state.lastRunAt >= 30 * 60_000) await syncScadaData("timer");
   }
-  if (photoPullOn() && !s.photoRunning && !s.running && (process.env.SCADA_PHOTO_PULL === "always" || hour >= NIGHT_FROM || hour < NIGHT_TO)) await pullScadaPhotos();
+  const window = process.env.SCADA_PHOTO_PULL === "always" || hour >= NIGHT_FROM || hour < NIGHT_TO;
+  if (photoPullOn() && !s.photoRunning && !s.running && window) await pullScadaPhotos();
+  // după poza principală, TOATE pozele din istoric (o singură dată, același program)
+  if (photoPullOn() && !s.galleryRunning && !s.photoRunning && !s.running && window) await pullScadaGallery();
 }
 
 /* ───────── citire (fișa contorului, harta) ───────── */
@@ -260,27 +359,33 @@ export async function getScadaInfo(contor: string): Promise<ScadaInfo | null> {
 }
 
 /** Poza micșorată a unui contor (WebP), după cheia lui din SCADA. */
-export async function getScadaPhoto(key: string): Promise<Buffer | null> {
+export async function getScadaPhoto(key: string, n: number | null = null): Promise<Buffer | null> {
   if (DEMO || !/^[0-9A-Za-z_-]{1,40}$/.test(key)) return null;
-  const d = (await (await col<Document>(SCADA_COLLECTION)).findOne({ _id: key as never }, { projection: { photo: 1 } })) as unknown as ScadaDoc | null;
-  return d?.photo?.id ? readPrivate(d.photo.id, PHOTO_FOLDER) : null;
+  const d = (await (await col<Document>(SCADA_COLLECTION)).findOne({ _id: key as never }, { projection: { photo: 1, gal: 1 } })) as unknown as ScadaDoc | null;
+  // `n` = a n-a poză din galerie (de la cea mai veche); fără el, poza principală (cea mai nouă, ≈800 px)
+  const id = n === null ? d?.photo?.id : Number.isInteger(n) && n >= 0 ? d?.gal?.[n]?.id : undefined;
+  return id ? readPrivate(id, PHOTO_FOLDER) : null;
 }
 
 export type ScadaStatus = ScadaState & {
   configured: boolean; photoPull: boolean; running: boolean; photoRunning: boolean;
   total: number; withPos: number; withPhoto: number; withoutPhoto: number; withAddr: number; withGw: number;
+  /** galeria (toate pozele din istoric): contoare cu galerie adusă, poze în total, contoare rămase de adus, în curs */
+  galleryMeters: number; galleryPhotos: number; galleryLeft: number; galleryRunning: boolean;
 };
 
 export async function getScadaStatus(): Promise<ScadaStatus> {
-  const base: ScadaStatus = { ...emptyState(), configured: scadaConfigured(), photoPull: photoPullOn(), running: st().running, photoRunning: st().photoRunning, total: 0, withPos: 0, withPhoto: 0, withoutPhoto: 0, withAddr: 0, withGw: 0 };
+  const base: ScadaStatus = { ...emptyState(), configured: scadaConfigured(), photoPull: photoPullOn(), running: st().running, photoRunning: st().photoRunning, total: 0, withPos: 0, withPhoto: 0, withoutPhoto: 0, withAddr: 0, withGw: 0, galleryMeters: 0, galleryPhotos: 0, galleryLeft: 0, galleryRunning: st().galleryRunning };
   if (DEMO) return base;
   try {
     const coll = await col<Document>(SCADA_COLLECTION);
-    const [state, total, withPos, withPhoto, withAddr, withGw, withoutPhoto] = await Promise.all([
+    const [state, total, withPos, withPhoto, withAddr, withGw, withoutPhoto, galleryMeters, galleryLeft, galleryAgg] = await Promise.all([
       readState(), coll.estimatedDocumentCount(), coll.countDocuments({ la: { $type: "number" } }), coll.countDocuments({ photo: { $exists: true } }),
       coll.countDocuments({ addr: { $type: "string" } }), coll.countDocuments({ gw: { $type: "object" } }), coll.countDocuments(PHOTO_NEEDED),
+      coll.countDocuments({ gn: { $exists: true } }), coll.countDocuments(GAL_NEEDED),
+      coll.aggregate([{ $match: { gn: { $exists: true } } }, { $group: { _id: null, n: { $sum: { $size: { $ifNull: ["$gal", []] } } } } }]).toArray(),
     ]);
-    return { ...base, ...state, total, withPos, withPhoto, withoutPhoto, withAddr, withGw };
+    return { ...base, ...state, total, withPos, withPhoto, withoutPhoto, withAddr, withGw, galleryMeters, galleryLeft, galleryPhotos: Number(galleryAgg[0]?.n) || 0 };
   } catch (e) {
     console.error("[scada] starea:", e instanceof Error ? e.message : e);
     return base;

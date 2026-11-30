@@ -105,6 +105,14 @@ export async function* queryDevices(deviceTypes: string[], keys: readonly TbKey[
   }
 }
 
+/** O pagină din ISTORICUL unei serii de timp, de la cele mai vechi la cele mai noi (ex. `images`: toate pozele unui contor). Doar citire. */
+export async function timeseriesPage(deviceId: string, key: string, startTs: number, endTs: number, limit: number): Promise<TbLatest[]> {
+  if (!/^[0-9a-f-]{36}$/.test(deviceId) || !/^[A-Za-z0-9_]{1,64}$/.test(key)) throw new Error("SCADA: id / cheie invalidă.");
+  if (!Number.isFinite(startTs) || !Number.isFinite(endTs) || !(limit >= 1 && limit <= 100)) throw new Error("SCADA: interval invalid.");
+  const r = await request<Record<string, TbLatest[] | undefined>>("GET", `/api/plugins/telemetry/DEVICE/${deviceId}/values/timeseries?keys=${key}&startTs=${Math.floor(startTs)}&endTs=${Math.floor(endTs)}&limit=${Math.floor(limit)}&agg=NONE&orderBy=ASC`, undefined, 300_000);
+  return (r[key] ?? []).filter((v) => v && v.value != null && v.value !== "");
+}
+
 /** Ultima valoare a unei serii de timp (ex. `images`: poza, ca data URL); null dacă nu există. */
 export async function latestTimeseries(deviceId: string, key: string): Promise<TbLatest | null> {
   if (!/^[0-9a-f-]{36}$/.test(deviceId) || !/^[A-Za-z0-9_]{1,64}$/.test(key)) throw new Error("SCADA: id / cheie invalidă.");
