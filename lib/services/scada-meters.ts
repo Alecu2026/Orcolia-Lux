@@ -29,6 +29,8 @@ const PHOTO_MIN_FREE_GB = Number(process.env.SCADA_PHOTO_MIN_FREE_GB) >= 0 ? Num
 const NO_PHOTO_RETRY_MS = 7 * 86_400_000;
 const SYNC_HOUR = 22, SYNC_MINUTE = 30;
 const NIGHT_FROM = 22, NIGHT_TO = 6;
+/** SCADA_PHOTO_PULL: „1” = pozele se aduc doar noaptea (22:00–06:00); „always” = oricând (pentru prima aducere în masă, apoi se revine la „1”) */
+const photoPullOn = (): boolean => process.env.SCADA_PHOTO_PULL === "1" || process.env.SCADA_PHOTO_PULL === "always";
 const PHOTO_TICK_BUDGET_MS = 3 * 60_000;
 
 const deviceTypes = (): string[] => (process.env.SCADA_DEVICE_TYPES || "ACCahul_AXIOMA_W1_DP").split(",").map((s) => s.trim()).filter(Boolean);
@@ -204,7 +206,7 @@ export async function checkScadaSchedule(now: Date = new Date()): Promise<void> 
     if (state.lastRunAt === null || (!state.lastOk && !state.lastRunDay && now.getTime() >= retryAt)) await syncScadaData("manual");
     else if ((hour > SYNC_HOUR || (hour === SYNC_HOUR && minute >= SYNC_MINUTE)) && state.lastRunDay !== day) await syncScadaData("timer");
   }
-  if (process.env.SCADA_PHOTO_PULL === "1" && !s.photoRunning && !s.running && (hour >= NIGHT_FROM || hour < NIGHT_TO)) await pullScadaPhotos();
+  if (photoPullOn() && !s.photoRunning && !s.running && (process.env.SCADA_PHOTO_PULL === "always" || hour >= NIGHT_FROM || hour < NIGHT_TO)) await pullScadaPhotos();
 }
 
 /* ───────── citire (fișa contorului, harta) ───────── */
@@ -266,7 +268,7 @@ export type ScadaStatus = ScadaState & {
 };
 
 export async function getScadaStatus(): Promise<ScadaStatus> {
-  const base: ScadaStatus = { ...emptyState(), configured: scadaConfigured(), photoPull: process.env.SCADA_PHOTO_PULL === "1", running: st().running, photoRunning: st().photoRunning, total: 0, withPos: 0, withPhoto: 0, withoutPhoto: 0, withAddr: 0, withGw: 0 };
+  const base: ScadaStatus = { ...emptyState(), configured: scadaConfigured(), photoPull: photoPullOn(), running: st().running, photoRunning: st().photoRunning, total: 0, withPos: 0, withPhoto: 0, withoutPhoto: 0, withAddr: 0, withGw: 0 };
   if (DEMO) return base;
   try {
     const coll = await col<Document>(SCADA_COLLECTION);
