@@ -71,9 +71,17 @@ type Props = {
   sideEl: HTMLElement | null;
   /** instalator de antene: fără drept la datele din integrare (contoare auzite, linii, filtru) — se arată doar antenele din lista lui (poziție, stare, ultima activitate) */
   basic?: boolean;
+  /** adresa de date (implicit mesajele primite prin API; „/api/antene” = datele SCADA, pentru toate contoarele) */
+  api?: string;
+  /** datele vin din SCADA: contoarele auzite sunt cele al căror ultim mesaj a trecut prin antenă; cardul arată distanțele, nu mesajele */
+  scada?: boolean;
+  /** antena de ales din afară (rândul din tabel): se alege și harta se mută pe ea; `n` schimbat = alegere nouă chiar pentru aceeași antenă */
+  pick?: { id: string; n: number } | null;
+  /** s-a ales / s-a închis o antenă (click pe hartă sau din tabel) */
+  onSelect?: (id: string | null) => void;
 };
 
-export default function GatewayLayer({ map, enabled, meterId, meterName, meterLa, meterLo, onOpen, onPickGateway, legend, onCloseLegend, sideEl, basic = false }: Props) {
+export default function GatewayLayer({ map, enabled, meterId, meterName, meterLa, meterLo, onOpen, onPickGateway, legend, onCloseLegend, sideEl, basic = false, api = "/api/integration/gateways", scada = false, pick = null, onSelect }: Props) {
   const [sum, setSum] = useState<GwSummary | null>(null);
   const [sel, setSel] = useState<string | null>(null);
   const [det, setDet] = useState<GwDetail | null>(null);
@@ -85,6 +93,16 @@ export default function GatewayLayer({ map, enabled, meterId, meterName, meterLa
   // pe telefon cardurile sunt o foaie jos: legenda rămâne în colțul hărții (nu acoperă harta din foaie); pe calculator stă în coloana din dreapta sus, deasupra cardurilor
   const [phone] = useState(() => typeof window !== "undefined" && window.matchMedia("(max-width: 640px)").matches);
   const [selMode, setSelMode] = useState<CardMode>("open");
+  // alegerea făcută din afară (rândul din tabel): antena se alege, cardul se deschide, iar harta se mută pe ea
+  const [prevFocus, setPrevFocus] = useState<number | null>(null);
+  if (pick && prevFocus !== pick.n) {
+    setPrevFocus(pick.n);
+    setSel(pick.id);
+    setSelMode("open");
+  }
+  const onSel = useRef(onSelect);
+  useEffect(() => { onSel.current = onSelect; });
+  useEffect(() => { onSel.current?.(sel); }, [sel]);
   /** filtrul antenelor (rază + perioadă): card pe hartă; pe telefon pornește ca pictogramă */
   const gf = useGwFilter();
   const [filterMode, setFilterMode] = useState<CardMode>(() => (typeof window === "undefined" || !window.matchMedia("(max-width: 640px)").matches ? "bar" : "icon"));
@@ -119,13 +137,13 @@ export default function GatewayLayer({ map, enabled, meterId, meterName, meterLa
     if (!enabled) return;
     const ac = new AbortController();
     const load = async () => {
-      const s = await getJson<GwSummary>("/api/integration/gateways", ac.signal);
+      const s = await getJson<GwSummary>(api, ac.signal);
       if (s) { setSum(s); setNow(Date.now()); }
     };
     void load();
     const t = setInterval(load, 60_000);
     return () => { ac.abort(); clearInterval(t); };
-  }, [enabled, basic]);
+  }, [enabled, basic, api]);
 
   /* marcajele antenelor: butoane într-un strat propriu, DEASUPRA canvasului cu contoare, repoziționate direct în DOM la fiecare mișcare a hărții */
   useEffect(() => {
@@ -144,30 +162,39 @@ export default function GatewayLayer({ map, enabled, meterId, meterName, meterLa
     return () => { map.off("move zoom zoomend resize", place); };
   }, [map, enabled, sum, match]);
 
+  /* antena aleasă din tabel: harta se mută pe ea (la click pe hartă nu se mută: acolo e deja în vedere) */
+  const focusSeen = useRef<number | null>(null);
+  useEffect(() => {
+    if (!map || !pick || !sum || focusSeen.current === pick.n) return;
+    const g = sum.rows.find((r) => r.id === pick.id);
+    focusSeen.current = pick.n;
+    if (g && g.la !== null && g.lo !== null) map.setView([g.la, g.lo], Math.max(map.getZoom(), 13), { animate: true });
+  }, [map, pick, sum]);
+
   /* antenele care au măcar un contor în filtru */
   useEffect(() => {
     if (!enabled || basic || !gf.on) return;
     const ac = new AbortController();
-    void getJson<{ counts: Record<string, number> }>(`/api/integration/gateways?match=1&${qs}`, ac.signal).then((d) => { if (d) setCounts({ key: qs, v: d.counts }); });
+    void getJson<{ counts: Record<string, number> }>(`${api}?match=1&${qs}`, ac.signal).then((d) => { if (d) setCounts({ key: qs, v: d.counts }); });
     return () => ac.abort();
-  }, [enabled, basic, gf.on, qs]);
+  }, [enabled, basic, gf.on, qs, api]);
 
   /* detaliile antenei alese (cu filtrul: liniile și numărătorile se restrâng) */
   useEffect(() => {
     if (!enabled || basic || !sel) return;
     const ac = new AbortController();
-    void getJson<GwDetail>(`/api/integration/gateways?id=${encodeURIComponent(sel)}&lite=1${qs ? `&${qs}` : ""}`, ac.signal).then((d) => { if (d) { setDet(d); setDetFor(sel); setNow(Date.now()); } });
+    void getJson<GwDetail>(`${api}?id=${encodeURIComponent(sel)}&lite=1${qs ? `&${qs}` : ""}`, ac.signal).then((d) => { if (d) { setDet(d); setDetFor(sel); setNow(Date.now()); } });
     return () => ac.abort();
-  }, [enabled, basic, sel, qs]);
+  }, [enabled, basic, sel, qs, api]);
 
   /* antenele contorului ales: cu filtrul pornit rămân doar cele aflate în rază și care l-au auzit în perioadă */
   const devList = useMemo(() => (dev ? (gf.on ? dev.list.filter((g) => passes(gf.q, g.km, g.last)) : dev.list) : []), [dev, gf.on, gf.q]);
   useEffect(() => {
     if (!meterId || !enabled || basic) return;
     const ac = new AbortController();
-    void getJson<{ gateways: DevGateway[] }>(`/api/integration/gateways?device=${encodeURIComponent(meterId)}`, ac.signal).then((d) => { if (d) { setDev({ id: meterId, list: d.gateways }); setNow(Date.now()); } });
+    void getJson<{ gateways: DevGateway[] }>(`${api}?device=${encodeURIComponent(meterId)}`, ac.signal).then((d) => { if (d) { setDev({ id: meterId, list: d.gateways }); setNow(Date.now()); } });
     return () => ac.abort();
-  }, [enabled, basic, meterId]);
+  }, [enabled, basic, meterId, api]);
 
   /* canvasul liniilor antenei: se redesenează la mișcarea / zoom-ul hărții (o singură trecere pe culoare, ~câteva ms și la 10 000 de linii) */
   useEffect(() => {
@@ -379,9 +406,19 @@ export default function GatewayLayer({ map, enabled, meterId, meterName, meterLa
               </div>
               <div className="gw-stats">
                 <div><b>{nf.format(gf.on ? det.devicesIn : det.gateway.devices)}</b><span>{gf.on ? `contoare în filtru (din ${nf.format(det.devicesTotal)})` : "contoare auzite"}</span></div>
-                <div><b>{nf.format(det.gateway.primary)}</b><span>pentru care e principală</span></div>
-                <div><b>{nf.format(det.gateway.exclusive)}</b><span>auzite doar de ea</span></div>
-                <div><b>{nf.format(det.gateway.n)}</b><span>mesaje</span></div>
+                {scada ? (
+                  <>
+                    <div><b>{km(det.nearest?.km ?? null)}</b><span>cel mai apropiat contor</span></div>
+                    <div><b>{km(det.farthest?.km ?? null)}</b><span>cel mai îndepărtat contor</span></div>
+                    <div><b>{nf.format(det.lines.la.length)}</b><span>cu poziție (linii pe hartă)</span></div>
+                  </>
+                ) : (
+                  <>
+                    <div><b>{nf.format(det.gateway.primary)}</b><span>pentru care e principală</span></div>
+                    <div><b>{nf.format(det.gateway.exclusive)}</b><span>auzite doar de ea</span></div>
+                    <div><b>{nf.format(det.gateway.n)}</b><span>mesaje</span></div>
+                  </>
+                )}
                 <div><b>{det.gateway.rssi ?? "—"}</b><span>RSSI mediu (dBm)</span></div>
                 <div><b>{det.gateway.snr ?? "—"}</b><span>SNR mediu</span></div>
               </div>
@@ -395,7 +432,8 @@ export default function GatewayLayer({ map, enabled, meterId, meterName, meterLa
                 </div>
               )}
 
-              <div className="gw-sec">Ultimele cereri primite prin antenă</div>
+              {!scada && <div className="gw-sec">Ultimele cereri primite prin antenă</div>}
+              {!scada && (
               <div className="gw-recent">
                 <table>
                   <thead><tr><th>Ora</th><th>Contor</th><th>RSSI</th><th>SNR</th><th>Tip</th></tr></thead>
@@ -413,6 +451,7 @@ export default function GatewayLayer({ map, enabled, meterId, meterName, meterLa
                   </tbody>
                 </table>
               </div>
+              )}
               {gf.on && <div className="gwf-note">Filtru: <b>{gf.text}</b> — {nf.format(det.devicesIn)} din {nf.format(det.devicesTotal)} contoare auzite de antenă.{det.devicesIn === 0 ? " Niciun contor nu trece de filtru; resetează-l ca să vezi liniile." : ""}</div>}
               <div className="cell-sub">Liniile de pe hartă merg spre {nf.format(det.lines.la.length)}{det.linesTotal > det.lines.la.length ? ` din ${nf.format(det.linesTotal)}` : ""} contoare (verde = semnal bun, galben = mediu, roșu = slab).</div>
               <div className="map-btns"><button type="button" className="btn btn-sm" onClick={close}>Deselectează antena</button></div>

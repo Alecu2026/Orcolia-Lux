@@ -82,9 +82,6 @@ export default function ScadaSyncCard({ initial }: { initial: ScadaStatus }) {
         <button type="button" className={btn} onClick={() => void run("data")} disabled={!!busy || st.running || !st.configured}>
           {st.running ? t("Se sincronizează…") : t("Sincronizează acum")}
         </button>
-        <button type="button" className={btn} onClick={() => void run("photos")} disabled={!!busy || st.photoRunning || st.running || !st.configured}>
-          {st.photoRunning ? t("Se aduc pozele…") : t("Adu pozele acum (4 min)")}
-        </button>
       </div>
       {err && <p className="mt-2 text-sm font-medium text-st-cancelled">{err}</p>}
     </section>

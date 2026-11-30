@@ -1,4 +1,5 @@
 import "server-only";
+import { createHash } from "node:crypto";
 import { prisma } from "../prisma";
 import { DEMO } from "../demo";
 import { currentPeriod } from "../meter-readings";
@@ -16,16 +17,15 @@ const slot = () => (g.__lorawanMap ??= { val: null, at: 0, p: null });
 
 async function load(): Promise<LorawanMap> {
   const rows = await prisma.lorawanMeter.findMany({
-    select: { id: true, volume: true, ts: true, period: true, updatedAt: true },
+    select: { id: true, volume: true, ts: true, period: true },
   });
   const map = new Map<string, LorawanEntry>();
-  let max = 0;
-  for (const r of rows) {
-    map.set(r.id, { volume: r.volume, ts: r.ts.getTime(), period: r.period });
-    max = Math.max(max, r.updatedAt.getTime());
-  }
+  for (const r of rows) map.set(r.id, { volume: r.volume, ts: r.ts.getTime(), period: r.period });
+  // Versiunea depinde DOAR de mulțimea contoarelor LoRaWAN (și de lună), nu de volumele / orele lor: lista de contoare folosește doar apartenența („e contor LoRaWAN”), iar volumele se
+  // schimbă la fiecare mesaj primit prin API — dacă ar intra în versiune, lista de 49.000 de contoare s-ar reface în fiecare minut.
+  const ids = createHash("sha1").update([...map.keys()].sort().join("|")).digest("hex").slice(0, 12);
   // luna intră în versiune: la trecerea în luna nouă citirea veche nu mai e „curentă”
-  return { version: `${map.size}.${max}.${currentPeriod()}`, map };
+  return { version: `${map.size}.${ids}.${currentPeriod()}`, map };
 }
 
 export async function getLorawanMap(): Promise<LorawanMap> {

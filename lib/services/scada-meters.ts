@@ -15,14 +15,14 @@ import { deletePrivate, publicRoot, readPrivate, storePrivate } from "../storage
  *  - `scada_meters` (un document pe contor, _id = numărul contorului fără „S” și fără zerouri în față): poziție, adresă, antenă (nume, semnal, distanță), referința pozei.
  *    Legătura cu un contor din CRM e numărul lui (vezi lib/scada-meters.ts): orice contor nou apare singur, imediat ce există în SCADA, fără nicio potrivire făcută de mână.
  *  - Datele (≈8 s pentru 8000 de contoare) se aduc o dată pe zi, la 22:30 (ora firmei), sau la cerere. Pozele sunt mari (4–5 MB fiecare în SCADA): se aduc pe rând, în fundal, doar noaptea
- *    (22:00–06:00) și DOAR dacă în mediu e SCADA_PHOTO_PULL=1; fiecare se micșorează (cel mult 1000 px, ≈70 KB) și se păstrează în stocarea privată (UPLOAD_DIR/private/scada), servită doar după autentificare.
+ *    (22:00–06:00) și DOAR dacă în mediu e SCADA_PHOTO_PULL=1; fiecare se convertește în WebP (cel mult 800 px, ≈25 KB; originalul din SCADA are 4–5 MB) și se păstrează în stocarea privată (UPLOAD_DIR/private/scada), servită doar după autentificare.
  *  - Un contor fără poză în SCADA se reîncearcă după 7 zile. Cheile de rețea ale contoarelor (AppKey, NwkSKey…) nu se cer și nu se păstrează niciodată.
  */
 export const SCADA_COLLECTION = "scada_meters";
 const STATE_COLLECTION = "scada_state";
 const STATE_ID = "main";
 const PHOTO_FOLDER = "scada";
-const PHOTO_MAX_PX = Number(process.env.SCADA_PHOTO_MAX_PX) > 0 ? Number(process.env.SCADA_PHOTO_MAX_PX) : 1000;
+const PHOTO_MAX_PX = Number(process.env.SCADA_PHOTO_MAX_PX) > 0 ? Number(process.env.SCADA_PHOTO_MAX_PX) : 800;
 const PHOTO_CONCURRENCY = 3;
 const PHOTO_PAUSE_MS = 150;
 const PHOTO_MIN_FREE_GB = Number(process.env.SCADA_PHOTO_MIN_FREE_GB) >= 0 ? Number(process.env.SCADA_PHOTO_MIN_FREE_GB) : 3;
@@ -117,11 +117,11 @@ async function freeGb(): Promise<number | null> {
   }
 }
 
-/** Poza din SCADA (data URL) → JPEG micșorat. null dacă nu e o imagine. */
+/** Poza din SCADA (data URL, de obicei JPEG de 3072×4096 și 4–5 MB) → WebP micșorat (≈25 KB, de ~180 ori mai mic). null dacă nu e o imagine. */
 async function shrink(value: string): Promise<Buffer | null> {
   const m = /^data:image\/(?:jpeg|png|webp);base64,(.+)$/s.exec(value);
   if (!m) return null;
-  return sharp(Buffer.from(m[1], "base64"), { failOn: "none" }).rotate().resize({ width: PHOTO_MAX_PX, height: PHOTO_MAX_PX, fit: "inside", withoutEnlargement: true }).jpeg({ quality: 72, mozjpeg: true }).toBuffer();
+  return sharp(Buffer.from(m[1], "base64"), { failOn: "none" }).rotate().resize({ width: PHOTO_MAX_PX, height: PHOTO_MAX_PX, fit: "inside", withoutEnlargement: true }).webp({ quality: 55, effort: 5, smartSubsample: true }).toBuffer();
 }
 
 export type PhotoResult = { ok: true; message: string; saved: number; none: number; errors: number; remaining: number } | { ok: false; error: string };
@@ -152,7 +152,7 @@ export async function pullScadaPhotos(opts: { budgetMs?: number; limit?: number 
           await coll.updateOne({ _id: d._id as never }, { $set: { pn: Date.now() } });
           none++;
         } else {
-          const f = await storePrivate(PHOTO_FOLDER, buf, `${d._id}.jpg`);
+          const f = await storePrivate(PHOTO_FOLDER, buf, `${d._id}.webp`);
           await coll.updateOne({ _id: d._id as never }, { $set: { photo: { id: f.id, at: v.ts } }, $unset: { pn: "" } });
           saved++;
         }
@@ -197,9 +197,12 @@ export async function checkScadaSchedule(now: Date = new Date()): Promise<void> 
   if (DEMO || !scadaConfigured()) return;
   const s = st();
   const { day, hour, minute } = localParts(now);
-  if (!s.running && (hour > SYNC_HOUR || (hour === SYNC_HOUR && minute >= SYNC_MINUTE))) {
+  if (!s.running) {
     const state = await readState();
-    if (state.lastRunDay !== day) await syncScadaData("timer");
+    // prima sincronizare (SCADA tocmai configurat): pornește imediat, ca locațiile și antenele să apară fără să așteptăm ora 22:30; o rulare eșuată se reîncearcă după 30 de minute
+    const retryAt = (state.lastRunAt ?? 0) + 30 * 60_000;
+    if (state.lastRunAt === null || (!state.lastOk && !state.lastRunDay && now.getTime() >= retryAt)) await syncScadaData("manual");
+    else if ((hour > SYNC_HOUR || (hour === SYNC_HOUR && minute >= SYNC_MINUTE)) && state.lastRunDay !== day) await syncScadaData("timer");
   }
   if (process.env.SCADA_PHOTO_PULL === "1" && !s.photoRunning && !s.running && (hour >= NIGHT_FROM || hour < NIGHT_TO)) await pullScadaPhotos();
 }
@@ -250,7 +253,7 @@ export async function getScadaInfo(contor: string): Promise<ScadaInfo | null> {
   return toInfo(first);
 }
 
-/** Poza micșorată a unui contor (JPEG), după cheia lui din SCADA. */
+/** Poza micșorată a unui contor (WebP), după cheia lui din SCADA. */
 export async function getScadaPhoto(key: string): Promise<Buffer | null> {
   if (DEMO || !/^[0-9A-Za-z_-]{1,40}$/.test(key)) return null;
   const d = (await (await col<Document>(SCADA_COLLECTION)).findOne({ _id: key as never }, { projection: { photo: 1 } })) as unknown as ScadaDoc | null;

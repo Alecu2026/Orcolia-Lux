@@ -6,13 +6,14 @@ import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import "../integration/integration.css";
 import "./antene.css";
+import AntenneTable from "./AntenneTable";
 import GatewayLayer from "./GatewayLayer";
 
 /**
  * HARTA DE TEST a antenelor (aceeași ca în moldovagaz): antenele ca romburi colorate după activitate (verde < 1 h, galben < 24 h, roșu mai vechi), iar la click pe o antenă se trag linii
  * spre contoarele auzite (verde = semnal bun, galben = mediu, roșu = slab; liniile se desenează pe un singur canvas, rapid și la mii de contoare), cu cardul antenei (eficiență, cel mai apropiat /
- * îndepărtat contor, ultimele cereri) și filtrul pe rază și perioadă. Nu e legată de harta principală. Datele vin din mesajele primite prin API-ul de integrare;
- * poziția contoarelor vine din SCADA (fără ea antenele apar, dar liniile spre contoare lipsesc).
+ * îndepărtat contor, ultimele cereri) și filtrul pe rază și perioadă. Nu e legată de harta principală. Datele vin din SCADA (ThingsBoard): pentru fiecare contor, antena ultimului lui mesaj,
+ * cu poziția contorului și distanța (fără ele antenele apar, dar liniile spre contoare lipsesc); dedesubt, lista tuturor antenelor.
  */
 const TILE = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
 
@@ -21,7 +22,16 @@ export default function AntenneMap() {
   const boxRef = useRef<HTMLDivElement>(null);
   const [map, setMap] = useState<L.Map | null>(null);
   const [sideEl, setSideEl] = useState<HTMLDivElement | null>(null);
-  const [legend, setLegend] = useState(true);
+  // pe telefon legenda pornește închisă (altfel acoperă jumătate din hartă); pe calculator e deschisă
+  const [legend, setLegend] = useState(() => !window.matchMedia("(max-width: 640px)").matches);
+  /** antena aleasă (click pe hartă sau pe un rând din tabel) și cererea de alegere din tabel */
+  const [selected, setSelected] = useState<string | null>(null);
+  const [pick, setPick] = useState<{ id: string; n: number } | null>(null);
+
+  /** pe telefon harta se aduce sub antet (restul paginii rămâne deasupra), ca să încapă întreagă între antet și bara de jos, inclusiv cardul din josul ei */
+  const alignMap = () => {
+    if (window.matchMedia("(max-width: 640px)").matches) boxRef.current?.closest(".mapwrap")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
 
   useEffect(() => {
     const box = boxRef.current;
@@ -30,9 +40,10 @@ export default function AntenneMap() {
     const m = L.map(box, { center: [45.905, 28.2], zoom: 12, minZoom: 5, maxZoom: 19, zoomControl: true, preferCanvas: true, worldCopyJump: false });
     L.tileLayer(TILE, { maxZoom: 19, attribution: '© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a>' }).addTo(m);
     setMap(m);
+    const t0 = setTimeout(alignMap, 300);
     const ro = new ResizeObserver(() => m.invalidateSize());
     ro.observe(box);
-    return () => { ro.disconnect(); m.remove(); setMap(null); };
+    return () => { clearTimeout(t0); ro.disconnect(); m.remove(); setMap(null); };
   }, []);
 
   return (
@@ -53,10 +64,21 @@ export default function AntenneMap() {
             legend={legend}
             onCloseLegend={() => setLegend(false)}
             sideEl={sideEl}
+            api="/api/antene"
+            scada
+            pick={pick}
+            onSelect={(id) => { setSelected(id); if (id) alignMap(); }}
           />
           <div ref={setSideEl} className="map-side" />
         </div>
       </div>
+      <AntenneTable
+        selected={selected}
+        onPick={(id) => {
+          setPick((p) => ({ id, n: (p?.n ?? 0) + 1 }));
+          alignMap(); // pe telefon harta e deasupra tabelului: se aduce în vedere ca alegerea să se vadă
+        }}
+      />
     </div>
   );
 }

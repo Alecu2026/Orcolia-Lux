@@ -160,3 +160,28 @@
 @media (max-width: 640px) and (display-mode: standalone) {
   .antene .map-stage .map-side { bottom: max(28px, calc(env(safe-area-inset-bottom) + 10px)); }
 }
+
+/* ───────── lista antenelor ───────── */
+.antene .antene-list { margin-top: 14px; }
+.antene .antene-scroll { overflow-x: auto; }
+.antene .antene-tbl { min-width: 760px; }
+.antene .antene-tbl tbody tr { cursor: pointer; }
+.antene .antene-tbl tbody tr:hover, .antene .antene-tbl tbody tr:focus-visible { background: var(--surface-2); outline: none; }
+.antene .antene-tbl tbody tr.antene-sel { background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); }
+.antene .antene-th { border: 0; background: transparent; padding: 0; font: inherit; font-weight: 600; color: var(--muted); cursor: pointer; white-space: nowrap; }
+.antene .antene-th:hover { color: var(--text); }
+.antene .antene-bar { height: 5px; margin-top: 3px; border-radius: 3px; background: var(--info-soft); overflow: hidden; }
+.antene .antene-bar span { display: block; height: 100%; border-radius: 3px; background: var(--accent); }
+
+/* ───────── telefon: harta pe tot ecranul, cardurile NU mai sunt fixe (se băteau cu bara de jos și cu butonul „+”): stau în josul hărții, în interiorul ei ───────── */
+@media (max-width: 640px) {
+  /* antet (~70 px) + bara de jos (~64 px + zona de siguranță) + marginile: harta încape întreagă între ele, deci cardul din josul ei nu rămâne sub bara de navigare */
+  .antene .mapwrap { height: calc(100dvh - 165px - env(safe-area-inset-bottom)) !important; min-height: 320px !important; scroll-margin-top: 8px; }
+  .antene .map-stage { min-height: 0; }
+  .antene .map-stage .map-side {
+    position: absolute; left: 6px; right: 6px; top: auto; bottom: 6px; width: auto; max-height: 62%; z-index: 720;
+    transform: none; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch;
+  }
+  .antene .map-stage .gw-legend { max-width: calc(100% - 64px); }
+  .antene .antene-list { margin-top: 10px; }
+}

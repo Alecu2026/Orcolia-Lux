@@ -18,11 +18,11 @@ export default async function AntenePage() {
   return (
     <div className="mx-auto w-full max-w-[1600px]">
       <div className="mb-3">
-        <h1 className="text-xl font-bold">{t("Antene")}</h1>
-        <p className="mt-0.5 text-sm text-ink-soft">{t("Pagină de test: antenele LoRaWAN pe hartă. Apasă pe o antenă ca să vezi liniile spre contoarele pe care le aude (verde = semnal bun, galben = mediu, roșu = slab).")}</p>
+        <h1 className="hidden text-xl font-bold sm:block">{t("Antene")}</h1>
+        <p className="mt-0.5 hidden text-sm text-ink-soft sm:block">{t("Pagină de test: antenele LoRaWAN pe hartă și în listă. Apasă pe o antenă ca să vezi liniile spre contoarele pe care le aude (verde = semnal bun, galben = mediu, roșu = slab).")}</p>
         {noPos && (
-          <p className="mt-2 rounded-xl bg-st-progress/10 p-3 text-sm font-medium text-st-progress">
-            {t("Poziția contoarelor vine din SCADA, care nu e activată încă (sau n-a adus nicio poziție): antenele apar pe hartă, dar liniile spre contoare vor lipsi până pornește sincronizarea SCADA din pagina LoRaWAN.")}
+          <p className="mb-2 mt-2 rounded-xl bg-st-progress/10 p-2.5 text-xs font-medium text-st-progress sm:p-3 sm:text-sm">
+            {t("Datele antenelor vin din SCADA (ThingsBoard) și n-au fost aduse încă: harta și lista rămân goale până pornește sincronizarea SCADA (pagina LoRaWAN → „Sincronizează acum”, sau automat după configurare).")}
           </p>
         )}
       </div>
