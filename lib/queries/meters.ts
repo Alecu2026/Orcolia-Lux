@@ -335,6 +335,8 @@ export function parseMeterId(id: string): { subKey: string; contor: string; k: n
 export async function getMeterDetail(id: string, opts: { historyLimit?: number } = {}): Promise<MeterDetail | null> {
   if (DEMO) return null;
   if (id.startsWith("a:")) return OBJECT_ID.test(id.slice(2)) ? EMPTY_DETAIL : null;
+  // contor LoRaWAN care nu e încă în 1C (id „l:<număr>”): fără abonat, deci fără istoric 1C; locația / antena / poza vin din SCADA după numărul contorului
+  if (id.startsWith("l:")) return /^[0-9A-Za-z_-]{1,40}$/.test(id.slice(2)) ? EMPTY_DETAIL : null;
   const p = parseMeterId(id);
   if (!p) return null;
   const sep = p.subKey.indexOf(":");

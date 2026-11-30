@@ -10,6 +10,8 @@ import { getPayerSnap, type PayerSnap } from "./payer-cache";
 import { getMetrologyMap } from "./metrology";
 import { getIssueMap } from "./issue-map";
 import { getLorawanMap } from "./lorawan-map";
+import { existingKeys, getPendingMeters, pendingTuple, type PendingMeter } from "./lorawan-pending";
+import { scadaKey } from "../scada-meters";
 import { LORAWAN_LABEL } from "../lorawan";
 import { invalidateOneC } from "./onec-cache";
 import {
@@ -193,7 +195,7 @@ let jl1: { key: string; snap: MeterSnap } | null = null;
 let jBuilding: { key: string; p: Promise<MeterSnap> } | null = null;
 
 /** Alipește datele plătitorului la fiecare contor (după client; dacă legătura lipsește — după contul personal sau contract). */
-function join(rows: MeterStatic[], pay: PayerSnap, sectors: Map<string, string>, metro: Map<string, string>, lw: Map<string, unknown>, issues: Map<string, string>): MeterTuple[] {
+function join(rows: MeterStatic[], pay: PayerSnap, sectors: Map<string, string>, metro: Map<string, string>, lw: Map<string, unknown>, issues: Map<string, string>, pending: PendingMeter[]): MeterTuple[] {
   const byId = new Map(pay.rows.map((r) => [r.id, r]));
   const bySeries = new Map<string, string>();
   const byContract = new Map<string, string>();
@@ -222,18 +224,23 @@ function join(rows: MeterStatic[], pay: PayerSnap, sectors: Map<string, string>,
     if (lw.has(s[0])) t[17] = LORAWAN_LABEL;
     return t;
   });
+  // contoare LoRaWAN care transmit, dar nu sunt încă în 1C (fără abonat): rânduri separate, doar de citit; dispar când contorul apare în 1C
+  if (pending.length) {
+    const have = existingKeys(rows);
+    for (const p of pending) if (!have.has(scadaKey(p.contor))) out.push(pendingTuple(p, metro, issues));
+  }
   return sortMeterTuples(out);
 }
 
 /** Lista curentă de contoare, gata de filtrat (în memorie) și de trimis browserului (gzip). Refăcută doar când se schimbă un strat. */
 export async function getMeterSnap(): Promise<MeterSnap> {
-  const [st, pay, metro, lw, iss] = await Promise.all([getMeterStatic(), getPayerSnap(), getMetrologyMap(), getLorawanMap(), getIssueMap()]);
-  const key = `${st.version}.${pay.version}.${metro.version}.${lw.version}.${iss.version}`;
+  const [st, pay, metro, lw, iss, pend] = await Promise.all([getMeterStatic(), getPayerSnap(), getMetrologyMap(), getLorawanMap(), getIssueMap(), getPendingMeters()]);
+  const key = `${st.version}.${pay.version}.${metro.version}.${lw.version}.${iss.version}.${pend.version}`;
   if (jl1 && jl1.key === key) return jl1.snap;
   if (jBuilding && jBuilding.key === key) return jBuilding.p;
   const p = (async () => {
     const t0 = Date.now();
-    const tuples = join(st.rows, pay, await getSectorMap(st.version), metro.map, lw.map, iss.map);
+    const tuples = join(st.rows, pay, await getSectorMap(st.version), metro.map, lw.map, iss.map, pend.rows);
     const gz = gzipSync(Buffer.from(JSON.stringify({ v: 1, at: st.builtAt, sorted: true, rows: tuples }), "utf8"), { level: 6 });
     const snap: MeterSnap = { version: createHash("sha1").update(key).digest("hex").slice(0, 16), builtAt: st.builtAt, gz, rows: decodeMeters(tuples, true) };
     jl1 = { key, snap };

@@ -96,7 +96,7 @@ export default function MeterPageClient({
   // Contoarele aceluiași abonat și cele de la aceeași adresă — din lista din browser.
   const related = useMemo(() => {
     if (!ds.rows || !row) return { siblings: [] as MeterRow[], sameAddress: [] as MeterRow[] };
-    const subKey = id.startsWith("a:") ? null : id.slice(0, id.lastIndexOf("~", id.lastIndexOf("~") - 1));
+    const subKey = id.startsWith("a:") || id.startsWith("l:") ? null : id.slice(0, id.lastIndexOf("~", id.lastIndexOf("~") - 1));
     const siblings = ds.rows.filter((r) => r.id !== id && (row.clientId ? r.clientId === row.clientId : !!subKey && r.id.startsWith(`${subKey}~`)));
     const sib = new Set(siblings.map((r) => r.id));
     const key = addressKey(row.address);
@@ -194,7 +194,7 @@ export default function MeterPageClient({
               <Item label={t("Consumator")} value={row.consumator} />
               <Item label={t("IDNO")} value={row.inn} />
               <Item label={t("Perioada în registrul 1C")} value={dmy(m?.perioada)} loading={metaLoading} />
-              <Item label={t("Sursa datelor")} value={row.source === "axioma" ? "Axioma" : "1C"} />
+              <Item label={t("Sursa datelor")} value={row.source === "axioma" ? "Axioma" : row.source === "lorawan" ? t("LoRaWAN (fără abonat în 1C)") : "1C"} />
             </Section>
             <MeterScadaSection scada={meter?.scada} />
             {hasSub && m && (

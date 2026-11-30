@@ -470,9 +470,10 @@ export default function MetersManager({
           {ISSUE_KINDS.map((k) => <option key={k} value={k}>{t(ISSUE_LABELS[k])}</option>)}
         </select>
         <select value={filters.source} onChange={(e) => setFilter({ source: e.target.value as MeterFilters["source"] })} className={fld(filters.source)} aria-label={t("Sursa datelor")}>
-          <option value="">{t("Date: 1C și Axioma")}</option>
+          <option value="">{t("Date: 1C, Axioma și LoRaWAN")}</option>
           <option value="1c">{t("Doar 1C")}</option>
           <option value="axioma">{t("Doar Axioma (fără contor în 1C)")}</option>
+          <option value="lorawan">{t("Doar LoRaWAN fără abonat în 1C")}</option>
         </select>
         <select value={filters.debt} onChange={(e) => setFilter({ debt: e.target.value as MeterFilters["debt"] })} className={fld(filters.debt)} aria-label={t("Datorie")}>
           <option value="">{t("Sold: toate")}</option>

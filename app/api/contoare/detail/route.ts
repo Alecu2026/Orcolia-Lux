@@ -28,7 +28,7 @@ export async function GET(req: Request) {
     const invoice = invoiceNumber ? await prisma.invoice.findUnique({ where: { number: invoiceNumber }, select: { id: true, publicToken: true } }) : null;
     const [field, issues, metro] = await Promise.all([listMeterReadings(id, 3), listMeterIssues(id), prisma.meterMetrology.findUnique({ where: { meterId: id }, select: { verifiedAt: true } })]);
     // SCADA: o eroare aici nu strică fișa contorului
-    const scada = await getScadaInfo(detail.meter?.contor ?? "").catch(() => null);
+    const scada = await getScadaInfo(detail.meter?.contor ?? (id.startsWith("l:") ? id.slice(2) : "")).catch(() => null);
     const body: MeterDetailResponse = { ...detail, scada, invoice, field, issues, canManageIssues: can(user, "meters.manage"), metrology: contractKey(metro?.verifiedAt), canEditMetrology: canEditMetrology(user) };
     return Response.json(body, { headers: { "Cache-Control": "private, no-store" } });
   } catch (e) {

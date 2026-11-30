@@ -91,7 +91,7 @@ export async function GET(req: Request) {
     const [detail, field, issues, snap, metro] = await Promise.all([getMeterDetail(id, { historyLimit: 120 }), listMeterReadings(id), listMeterIssues(id), wantRow ? getMeterSnap() : Promise.resolve(null), prisma.meterMetrology.findUnique({ where: { meterId: id }, select: { verifiedAt: true } })]);
     const found = snap?.rows.find((r) => r.id === id) ?? null;
     // SCADA: o eroare aici nu strică pagina contorului
-    const scada = await getScadaInfo(detail?.meter?.contor ?? found?.contor ?? "").catch(() => null);
+    const scada = await getScadaInfo(detail?.meter?.contor ?? found?.contor ?? (id.startsWith("l:") ? id.slice(2) : "")).catch(() => null);
     const body: MeterPageMeter = { detail, scada, field, issues, canManageIssues: can(user, "meters.manage"), metrology: contractKey(metro?.verifiedAt), canEditMetrology: canEditMetrology(user), row: found ? plainMeter(found) : null };
     return Response.json(body, { headers: { "Cache-Control": "private, no-store" } });
   } catch (e) {

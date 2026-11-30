@@ -45,8 +45,8 @@ export type MeterFilters = {
   /** "YYYY-MM-DD" — contor instalat în intervalul acesta (capetele incluse; oricare poate lipsi). */
   installedFrom: string;
   installedTo: string;
-  /** Sursa datelor: exportul 1C sau exportul Axioma (contoare fără rând în 1C). */
-  source: "" | "1c" | "axioma";
+  /** Sursa datelor: exportul 1C, exportul Axioma (contoare fără rând în 1C) sau LoRaWAN fără abonat în 1C (contoare care transmit, dar nu sunt încă în 1C). */
+  source: "" | "1c" | "axioma" | "lorawan";
   /** Verificarea metrologică (pe scadență): fără dată / expirată / expiră în 10, 30 sau 60 de zile. */
   metrology: MetrologyFilter;
   /** Neregula deschisă a contorului: „any” = cu orice neregulă, „serious” = gravă (defect, curgere inversă, fraudă, scurgere), „none” = fără, sau un tip anume (vezi ISSUE_KINDS). */
@@ -94,7 +94,7 @@ export function sanitizeMeterFilters(src: Source): MeterFilters {
     invoiceStatus: ONE_OF(get(src, "invoiceStatus"), ["DRAFT", "SENT", "PAID", "OVERDUE", "CANCELLED"] as const),
     installedFrom,
     installedTo,
-    source: ONE_OF(get(src, "source"), ["1c", "axioma"] as const),
+    source: ONE_OF(get(src, "source"), ["1c", "axioma", "lorawan"] as const),
     metrology: ONE_OF(get(src, "metrology"), METROLOGY_FILTER_VALUES),
     issue: ONE_OF(get(src, "issue"), ["any", "serious", "none", ...ISSUE_KINDS] as const),
     sort: ONE_OF(get(src, "sort"), ["contor", "installDesc", "installAsc", "consumDesc", "consumAsc", "debtDesc", "readDesc", "metroAsc"] as const),
@@ -119,14 +119,14 @@ export function meterFiltersToParams(f: MeterFilters, extra: Record<string, stri
  * Partea „statică" a unui contor (din exportul 1C / Axioma). Indici: 0 id, 1 clientId, 2 nr. contor, 3 abonat, 4 cont personal, 5 contract,
  * 6 adresă, 7 consumator, 8 IDNO, 9 instalat, 10 scos, 11 sigiliu, 12 citire anterioară, 13 data ei, 14 citire curentă, 15 data ei, 16 consum,
  * 17 sursa citirii, 18 apă: volum, 19 apă: sumă, 20 canal: volum, 21 canal: sumă, 22 data documentului 1C, 23 câte contoare active are abonatul,
- * 24 sursa datelor (0 = 1C, 1 = Axioma).
+ * 24 sursa datelor (0 = 1C, 1 = Axioma, 2 = LoRaWAN fără abonat în 1C: id „l:<număr>”, fără plătitor; se leagă singur când contorul apare în 1C).
  */
 export type MeterStatic = [
   string, string | null, string, string, string | null, string | null,
   string | null, string | null, string | null, string | null, string | null, string | null,
   number | null, string | null, number | null, string | null, number | null,
   string | null, number | null, number | null, number | null, number | null,
-  string | null, number, 0 | 1,
+  string | null, number, 0 | 1 | 2,
 ];
 
 /**
@@ -173,7 +173,7 @@ export type MeterRowBase = {
   docDate: string | null;
   /** Câte contoare active are abonatul. */
   meterCount: number;
-  source: "1c" | "axioma";
+  source: "1c" | "axioma" | "lorawan";
   phone: string | null;
   email: string | null;
   activated: boolean;
@@ -216,7 +216,8 @@ const iso = (ms: number | null) => (ms == null ? null : new Date(ms).toISOString
 
 /** Sortarea implicită (aceeași pe server și în browser): abonat A–Z, apoi nr. contor. */
 export function sortMeterTuples(tuples: MeterTuple[]): MeterTuple[] {
-  return tuples.sort((a, b) => collatorRo.compare(a[3], b[3]) || collatorNum.compare(a[2], b[2]));
+  // contoarele LoRaWAN fără abonat în 1C (sursa 2) la sfârșit; restul: abonat A–Z, apoi nr. contor
+  return tuples.sort((a, b) => Number(a[24] === 2) - Number(b[24] === 2) || collatorRo.compare(a[3], b[3]) || collatorNum.compare(a[2], b[2]));
 }
 
 /** `presorted`: serverul a sortat deja tuplurile (vezi sortMeterTuples). */
@@ -251,7 +252,7 @@ export function decodeMeters(tuples: MeterTuple[], presorted = false): MeterRow[
       canalSum: t[21],
       docDate: t[22],
       meterCount: t[23],
-      source: t[24] === 1 ? "axioma" : "1c",
+      source: t[24] === 1 ? "axioma" : t[24] === 2 ? "lorawan" : "1c",
       phone: t[25],
       email: t[26],
       activated: t[27] === 1,
@@ -359,7 +360,7 @@ export function filterMeters(allRows: MeterRow[], f: MeterFilters): MeterRow[] {
     if (uSectors && !(r.uch && uSectors.has(r.uch))) continue;
     if (uLocs && !uLocs.has(addressLocality(r.address))) continue;
     if (f.account === "activated" ? !r.activated : f.account === "pending" ? r.activated : false) continue;
-    if (f.source === "1c" ? r.source !== "1c" : f.source === "axioma" ? r.source !== "axioma" : false) continue;
+    if (f.source && r.source !== f.source) continue;
     if (f.metrology && !matchesMetrologyFilter(r.metroDue, f.metrology, today)) continue;
     if (f.issue === "any" ? !r.issue : f.issue === "serious" ? !isSeriousIssue(r.issue) : f.issue === "none" ? !!r.issue : f.issue ? r.issue !== f.issue : false) continue;
     if (f.invoiceStatus && r.invoice?.status !== f.invoiceStatus) continue;

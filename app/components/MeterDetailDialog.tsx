@@ -86,7 +86,7 @@ export default function MeterDetailDialog({
   const { siblings, sameAddress } = useMemo(() => {
     if (!rows) return { siblings: null, sameAddress: null };
     // Id 1C: „<cheie abonat>~<nr. contor>~<k>” — contoarele aceluiași abonat au aceeași cheie (Axioma: „a:<idClient>”, fără frați).
-    const rec = row.id.startsWith("a:") ? null : row.id.slice(0, row.id.lastIndexOf("~", row.id.lastIndexOf("~") - 1));
+    const rec = row.id.startsWith("a:") || row.id.startsWith("l:") ? null : row.id.slice(0, row.id.lastIndexOf("~", row.id.lastIndexOf("~") - 1));
     const sib = rows.filter(
       (r) => r.id !== row.id && (row.clientId ? r.clientId === row.clientId : rec !== null && r.id.startsWith(`${rec}~`)),
     );
@@ -150,7 +150,13 @@ export default function MeterDetailDialog({
           )}
         </div>
 
-        {canRead && !row.removedAt && (
+        {row.source === "lorawan" && (
+          <p className="mb-2.5 rounded-lg border border-[var(--color-line)] bg-[var(--color-surface-2)] px-2.5 py-2 text-[12px] text-ink-soft">
+            {t("Contor LoRaWAN care nu e încă în 1C: nu are abonat. Indexul vine automat de la contor. Când 1C îl adaugă la un abonat, se leagă singur și citirea se aplică.")}
+          </p>
+        )}
+
+        {canRead && !row.removedAt && row.source !== "lorawan" && (
           <FieldReadingSection key={row.id} row={row} existing={thisMonth} lastIndex={lastIndex} lastDate={lastDate} pending={pending} />
         )}
 
@@ -173,7 +179,7 @@ export default function MeterDetailDialog({
           <Item label={t("Consumator")} value={row.consumator} />
           <Item label={t("IDNO")} value={row.inn} />
           <Item label={t("Perioada în registrul 1C")} value={dmy(m?.perioada)} loading={pending} />
-          <Item label={t("Sursa datelor")} value={row.source === "axioma" ? "Axioma" : "1C"} />
+          <Item label={t("Sursa datelor")} value={row.source === "axioma" ? "Axioma" : row.source === "lorawan" ? t("LoRaWAN (fără abonat în 1C)") : "1C"} />
         </Section>
 
         {detail?.scada && (
