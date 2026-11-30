@@ -26,10 +26,10 @@ const PHOTO_MAX_PX = Number(process.env.SCADA_PHOTO_MAX_PX) > 0 ? Number(process
 const PHOTO_CONCURRENCY = 3;
 const PHOTO_PAUSE_MS = 150;
 const PHOTO_MIN_FREE_GB = Number(process.env.SCADA_PHOTO_MIN_FREE_GB) >= 0 ? Number(process.env.SCADA_PHOTO_MIN_FREE_GB) : 3;
-const NO_PHOTO_RETRY_MS = 7 * 86_400_000;
-const SYNC_HOUR = 22, SYNC_MINUTE = 30;
+/** după atâtea erori la același contor, poza lui nu se mai cere */
+const PHOTO_MAX_ERRORS = 5;
 const NIGHT_FROM = 22, NIGHT_TO = 6;
-/** SCADA_PHOTO_PULL: „1” = pozele se aduc doar noaptea (22:00–06:00); „always” = oricând (pentru prima aducere în masă, apoi se revine la „1”) */
+/** SCADA_PHOTO_PULL: „1” = pozele se aduc doar noaptea (22:00–06:00); „always” = oricând (pentru aducerea în masă) */
 const photoPullOn = (): boolean => process.env.SCADA_PHOTO_PULL === "1" || process.env.SCADA_PHOTO_PULL === "always";
 const PHOTO_TICK_BUDGET_MS = 3 * 60_000;
 
@@ -126,6 +126,9 @@ async function shrink(value: string): Promise<Buffer | null> {
   return sharp(Buffer.from(m[1], "base64"), { failOn: "none" }).rotate().resize({ width: PHOTO_MAX_PX, height: PHOTO_MAX_PX, fit: "inside", withoutEnlargement: true }).webp({ quality: 55, effort: 5, smartSubsample: true }).toBuffer();
 }
 
+/** contoarele a căror poză încă trebuie cerută: n-au poză, SCADA n-a spus „nu există” și n-au dat eroare de prea multe ori */
+const PHOTO_NEEDED: Document = { photo: { $exists: false }, pn: { $exists: false }, pe: { $not: { $gte: PHOTO_MAX_ERRORS } } };
+
 export type PhotoResult = { ok: true; message: string; saved: number; none: number; errors: number; remaining: number } | { ok: false; error: string };
 
 /**
@@ -144,11 +147,13 @@ export async function pullScadaPhotos(opts: { budgetMs?: number; limit?: number 
     const coll = await col<Document>(SCADA_COLLECTION);
     // o poză care a dat eroare (rețea / SCADA) nu se mai încearcă în aceeași rulare
     const failed = new Set<string>();
-    const need = (): Document => ({ _id: { $nin: [...failed] } as never, photo: { $exists: false }, $or: [{ pn: { $exists: false } }, { pn: { $lt: Date.now() - NO_PHOTO_RETRY_MS } }] });
+    const need = (): Document => ({ ...PHOTO_NEEDED, _id: { $nin: [...failed] } as never });
+    // totul e adus: nu se mai cere nimic de la SCADA și nu se rescrie starea
+    if (!(await coll.countDocuments(need(), { limit: 1 }))) return { ok: true, message: "Nu mai e nicio poză de adus.", saved: 0, none: 0, errors: 0, remaining: 0 };
     const once = async (d: ScadaDoc): Promise<void> => {
       try {
         const v = await latestTimeseries(d.tb, "images");
-        // o imagine ilizibilă se tratează ca „fără poză” (se reîncearcă după 7 zile), nu ca eroare de rețea
+        // o imagine ilizibilă se tratează ca „fără poză” (nu se mai cere), nu ca eroare de rețea
         const buf = v ? await shrink(String(v.value)).catch(() => null) : null;
         if (!v || !buf) {
           await coll.updateOne({ _id: d._id as never }, { $set: { pn: Date.now() } });
@@ -163,6 +168,7 @@ export async function pullScadaPhotos(opts: { budgetMs?: number; limit?: number 
         errors++;
         consecutive++;
         failed.add(d._id);
+        await coll.updateOne({ _id: d._id as never }, { $inc: { pe: 1 } }).catch(() => {});
         if (errors <= 3) console.error(`[scada] poza contorului ${d._id}:`, e instanceof Error ? e.message : e);
       }
     };
@@ -194,17 +200,15 @@ export async function pullScadaPhotos(opts: { budgetMs?: number; limit?: number 
   }
 }
 
-/** Apelată din temporizatorul serverului (în fiecare minut): datele o dată pe zi după 22:30; pozele (dacă SCADA_PHOTO_PULL=1) noaptea, câte 3 minute pe rând, până se termină. */
+/** Apelată din temporizatorul serverului (în fiecare minut). Din SCADA se aduce totul O SINGURĂ DATĂ: datele doar cât nu există încă nimic (o rulare eșuată se reîncearcă după 30 de minute),
+ *  iar pozele (dacă SCADA_PHOTO_PULL e setat) până se termină. După aceea nu mai pleacă nicio cerere; „Sincronizează acum” rămâne pentru o aducere cerută de om. */
 export async function checkScadaSchedule(now: Date = new Date()): Promise<void> {
   if (DEMO || !scadaConfigured()) return;
   const s = st();
-  const { day, hour, minute } = localParts(now);
-  if (!s.running) {
+  const { hour } = localParts(now);
+  if (!s.running && !(await (await col<Document>(SCADA_COLLECTION)).estimatedDocumentCount())) {
     const state = await readState();
-    // prima sincronizare (SCADA tocmai configurat): pornește imediat, ca locațiile și antenele să apară fără să așteptăm ora 22:30; o rulare eșuată se reîncearcă după 30 de minute
-    const retryAt = (state.lastRunAt ?? 0) + 30 * 60_000;
-    if (state.lastRunAt === null || (!state.lastOk && !state.lastRunDay && now.getTime() >= retryAt)) await syncScadaData("manual");
-    else if ((hour > SYNC_HOUR || (hour === SYNC_HOUR && minute >= SYNC_MINUTE)) && state.lastRunDay !== day) await syncScadaData("timer");
+    if (state.lastRunAt === null || now.getTime() - state.lastRunAt >= 30 * 60_000) await syncScadaData("timer");
   }
   if (photoPullOn() && !s.photoRunning && !s.running && (process.env.SCADA_PHOTO_PULL === "always" || hour >= NIGHT_FROM || hour < NIGHT_TO)) await pullScadaPhotos();
 }
@@ -272,11 +276,11 @@ export async function getScadaStatus(): Promise<ScadaStatus> {
   if (DEMO) return base;
   try {
     const coll = await col<Document>(SCADA_COLLECTION);
-    const [state, total, withPos, withPhoto, withAddr, withGw] = await Promise.all([
+    const [state, total, withPos, withPhoto, withAddr, withGw, withoutPhoto] = await Promise.all([
       readState(), coll.estimatedDocumentCount(), coll.countDocuments({ la: { $type: "number" } }), coll.countDocuments({ photo: { $exists: true } }),
-      coll.countDocuments({ addr: { $type: "string" } }), coll.countDocuments({ gw: { $type: "object" } }),
+      coll.countDocuments({ addr: { $type: "string" } }), coll.countDocuments({ gw: { $type: "object" } }), coll.countDocuments(PHOTO_NEEDED),
     ]);
-    return { ...base, ...state, total, withPos, withPhoto, withoutPhoto: Math.max(0, total - withPhoto), withAddr, withGw };
+    return { ...base, ...state, total, withPos, withPhoto, withoutPhoto, withAddr, withGw };
   } catch (e) {
     console.error("[scada] starea:", e instanceof Error ? e.message : e);
     return base;

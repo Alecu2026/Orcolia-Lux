@@ -6,6 +6,7 @@
  * rămân rânduri separate (nu se unesc pe adresă).
  */
 
+import { ACT_VALUES, bandOfLast, type ActFilter, type ActivityView } from "./meter-activity";
 import { addressLocality, cleanSectorList, effectiveSector, parseSectorFilter } from "./sector-filter";
 import type { SnapInvoice } from "./payer-notify";
 import { matchesMetrologyFilter, METROLOGY_FILTER_VALUES, metrologyDueKey, type MetrologyFilter } from "./metrology";
@@ -47,6 +48,8 @@ export type MeterFilters = {
   installedTo: string;
   /** Sursa datelor: exportul 1C, exportul Axioma (contoare fără rând în 1C) sau LoRaWAN fără abonat în 1C (contoare care transmit, dar nu sunt încă în 1C). */
   source: "" | "1c" | "axioma" | "lorawan";
+  /** Doar contoarele LoRaWAN: ultima activitate (sub 24 h / 1–7 zile / peste 7 zile / fără). */
+  activity: ActFilter;
   /** Verificarea metrologică (pe scadență): fără dată / expirată / expiră în 10, 30 sau 60 de zile. */
   metrology: MetrologyFilter;
   /** Neregula deschisă a contorului: „any” = cu orice neregulă, „serious” = gravă (defect, curgere inversă, fraudă, scurgere), „none” = fără, sau un tip anume (vezi ISSUE_KINDS). */
@@ -56,7 +59,7 @@ export type MeterFilters = {
 
 export const EMPTY_METER_FILTERS: MeterFilters = {
   q: "", street: "", status: "", reading: "", consum: "", sursa: "", estimated: "", svc: "", shared: "", kind: "", sector: "", usector: "", uloc: "", account: "", debt: "",
-  invoiceStatus: "", installedFrom: "", installedTo: "", source: "", metrology: "", issue: "", sort: "",
+  invoiceStatus: "", installedFrom: "", installedTo: "", source: "", activity: "", metrology: "", issue: "", sort: "",
 };
 
 const ONE_OF = <T extends string>(v: unknown, allowed: readonly T[]): T | "" =>
@@ -95,6 +98,7 @@ export function sanitizeMeterFilters(src: Source): MeterFilters {
     installedFrom,
     installedTo,
     source: ONE_OF(get(src, "source"), ["1c", "axioma", "lorawan"] as const),
+    activity: ONE_OF(get(src, "activity"), ACT_VALUES),
     metrology: ONE_OF(get(src, "metrology"), METROLOGY_FILTER_VALUES),
     issue: ONE_OF(get(src, "issue"), ["any", "serious", "none", ...ISSUE_KINDS] as const),
     sort: ONE_OF(get(src, "sort"), ["contor", "installDesc", "installAsc", "consumDesc", "consumAsc", "debtDesc", "readDesc", "metroAsc"] as const),
@@ -325,7 +329,7 @@ function orderFor(rows: MeterRow[], sort: Exclude<MeterSort, "">): Uint32Array {
 export const isEstimatedSource = (s: string | null | undefined): boolean => !!s && /расч|estimat/i.test(s);
 
 /** O singură trecere cu comparații pe câmpuri pre-calculate: milisecunde la ~25.000 de rânduri. */
-export function filterMeters(allRows: MeterRow[], f: MeterFilters): MeterRow[] {
+export function filterMeters(allRows: MeterRow[], f: MeterFilters, act?: ActivityView | null): MeterRow[] {
   const tokens = f.q.trim().toLowerCase().split(/\s+/).filter(Boolean).slice(0, 6);
   const street = addressKey(f.street);
   const sursa = f.sursa.toLowerCase();
@@ -361,6 +365,11 @@ export function filterMeters(allRows: MeterRow[], f: MeterFilters): MeterRow[] {
     if (uLocs && !uLocs.has(addressLocality(r.address))) continue;
     if (f.account === "activated" ? !r.activated : f.account === "pending" ? r.activated : false) continue;
     if (f.source && r.source !== f.source) continue;
+    if (f.activity) {
+      // filtrul de activitate privește doar contoarele LoRaWAN; fără datele de activitate nu se poate alege niciunul
+      const a = act?.of(r);
+      if (!a || ACT_VALUES[bandOfLast(a.last, act!.now)] !== f.activity) continue;
+    }
     if (f.metrology && !matchesMetrologyFilter(r.metroDue, f.metrology, today)) continue;
     if (f.issue === "any" ? !r.issue : f.issue === "serious" ? !isSeriousIssue(r.issue) : f.issue === "none" ? !!r.issue : f.issue ? r.issue !== f.issue : false) continue;
     if (f.invoiceStatus && r.invoice?.status !== f.invoiceStatus) continue;

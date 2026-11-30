@@ -1,4 +1,6 @@
 import "server-only";
+import { activityView } from "../meter-activity";
+import { getMeterActivity } from "./meter-activity";
 import { gzipSync, gunzipSync } from "node:zlib";
 import { createHash } from "node:crypto";
 import { after } from "next/server";
@@ -260,7 +262,9 @@ export async function listMetersFromSnap(
   perPage: number,
 ): Promise<{ items: MeterRowBase[]; total: number; page: number; version: string }> {
   const snap = await getMeterSnap();
-  const list = filterMeters(snap.rows, filters);
+  // activitatea LoRaWAN e un strat separat: se citește doar când un filtru are nevoie de ea
+  const act = filters.activity ? await getMeterActivity() : null;
+  const list = filterMeters(snap.rows, filters, act ? activityView(act.m, act.at) : null);
   const pages = Math.max(1, Math.ceil(list.length / perPage));
   const p = Math.min(Math.max(1, page), pages);
   return { items: list.slice((p - 1) * perPage, p * perPage).map(plainMeter), total: list.length, page: p, version: snap.version };

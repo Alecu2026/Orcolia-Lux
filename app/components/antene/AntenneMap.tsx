@@ -19,6 +19,13 @@ import MeterDots from "./MeterDots";
  */
 const TILE = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
 
+/** harta se aduce sub antet: pe telefon încape întreagă între antet și bara de jos, inclusiv cardul din josul ei */
+const showMap = (box: HTMLElement | null) => box?.closest(".mapwrap")?.scrollIntoView({ behavior: "smooth", block: "start" });
+/** la deschidere și la click pe hartă pagina se mișcă doar pe telefon */
+const alignMap = (box: HTMLElement | null) => {
+  if (window.matchMedia("(max-width: 640px)").matches) showMap(box);
+};
+
 export default function AntenneMap() {
   const router = useRouter();
   const boxRef = useRef<HTMLDivElement>(null);
@@ -33,11 +40,6 @@ export default function AntenneMap() {
   /** filtrul pornit al hărții (rază / perioadă), pentru punctele contoarelor */
   const [query, setQuery] = useState<GwQuery | null>(null);
 
-  /** pe telefon harta se aduce sub antet (restul paginii rămâne deasupra), ca să încapă întreagă între antet și bara de jos, inclusiv cardul din josul ei */
-  const alignMap = () => {
-    if (window.matchMedia("(max-width: 640px)").matches) boxRef.current?.closest(".mapwrap")?.scrollIntoView({ behavior: "smooth", block: "start" });
-  };
-
   useEffect(() => {
     const box = boxRef.current;
     if (!box) return;
@@ -45,7 +47,7 @@ export default function AntenneMap() {
     const m = L.map(box, { center: [45.905, 28.2], zoom: 12, minZoom: 5, maxZoom: 19, zoomControl: true, preferCanvas: true, worldCopyJump: false });
     L.tileLayer(TILE, { maxZoom: 19, attribution: '© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a>' }).addTo(m);
     setMap(m);
-    const t0 = setTimeout(alignMap, 300);
+    const t0 = setTimeout(() => alignMap(box), 300);
     const ro = new ResizeObserver(() => m.invalidateSize());
     ro.observe(box);
     return () => { clearTimeout(t0); ro.disconnect(); m.remove(); setMap(null); };
@@ -74,7 +76,7 @@ export default function AntenneMap() {
             scada
             pick={pick}
             onQuery={setQuery}
-            onSelect={(id) => { setSelected(id); if (id) alignMap(); }}
+            onSelect={(id) => { setSelected(id); if (id) alignMap(boxRef.current); }}
           />
           <div ref={setSideEl} className="map-side" />
         </div>
@@ -83,7 +85,7 @@ export default function AntenneMap() {
         selected={selected}
         onPick={(id) => {
           setPick((p) => ({ id, n: (p?.n ?? 0) + 1 }));
-          alignMap(); // pe telefon harta e deasupra tabelului: se aduce în vedere ca alegerea să se vadă
+          showMap(boxRef.current); // harta e deasupra tabelului: se aduce în vedere ca alegerea să se vadă
         }}
       />
     </div>

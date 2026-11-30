@@ -27,6 +27,9 @@ import ContractExpiry from "./ContractExpiry";
 import { METROLOGY_FILTER_OPTIONS } from "@/lib/metrology";
 import { ISSUE_KINDS, ISSUE_LABELS } from "@/lib/meter-issues";
 import { useMeterDataset } from "./useMeterDataset";
+import { useMeterActivity } from "./useMeterActivity";
+import ActivityDot from "./ActivityDot";
+import { ACT_SHORT, ACT_VALUES, bandOfLast, type ActFilter } from "@/lib/meter-activity";
 import SectorFilter from "./SectorFilter";
 import { addressLocality, distinctBy, distinctSectors } from "@/lib/sector-filter";
 import DataTable, { type Col } from "./DataTable";
@@ -62,6 +65,9 @@ function getFmt(tag: string) {
 function queryKey(f: MeterFilters, page: number, perPage: number): string {
   return meterFiltersToParams(sanitizeMeterFilters(f), { page, perPage }).toString();
 }
+
+/** culoarea textului din coloana „Activitate”, pe trepte */
+const ACT_TEXT = ["text-st-done", "text-[#a87400] dark:text-[#f5c542]", "text-st-cancelled", "text-ink-soft"] as const;
 
 export default function MetersManager({
   initial,
@@ -113,13 +119,17 @@ export default function MetersManager({
   const ds = useMeterDataset(ready);
   // Controalele se actualizează imediat; lista de ~25.000 de rânduri se recalculează în randarea următoare (amânată), deci un select nu „se agață".
   const listFilters = useDeferredValue(filters);
-  const useLocal = !!ds.rows;
+  // activitatea contoarelor LoRaWAN (ultima transmisie): strat separat, la zi în fiecare minut
+  const act = useMeterActivity(ready);
+  // cu un filtru de activitate pornit, până sosesc datele ei lista vine de pe server (care aplică același filtru)
+  const useLocal = !!ds.rows && (!filters.activity || !!act);
+  const filterAct = listFilters.activity ? act : null; // fără filtru, reîmprospătarea activității nu refiltrează lista
   const perPage = useLocal ? wantPerPage : Math.min(wantPerPage, SERVER_MAX_ROWS);
   const key = queryKey(filters, page, perPage);
   const localList = useMemo(
-    () => (ds.rows ? filterMeters(ds.rows, sanitizeMeterFilters(listFilters)) : null),
+    () => (ds.rows && (!listFilters.activity || filterAct) ? filterMeters(ds.rows, sanitizeMeterFilters(listFilters), filterAct) : null),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [ds.rows, ds.version, listFilters],
+    [ds.rows, ds.version, listFilters, filterAct],
   );
   const view: Page = useMemo(
     () => (localList ? { items: localList.slice((page - 1) * perPage, page * perPage), total: localList.length } : data),
@@ -245,6 +255,19 @@ export default function MetersManager({
   // Filtrele „active" iau în calcul și ce e tastat dar încă neaplicat (debounce) — culoarea reacționează imediat.
   const active = countActiveMeterFilters({ ...filters, q: draft.q, street: draft.street });
   const sources = useMemo(() => (ds.rows ? distinctSources(ds.rows) : []), [ds.rows]);
+  /** câte contoare LoRaWAN sunt în fiecare treaptă (din toată lista, nu doar din cele filtrate) */
+  const actCounts = useMemo(() => {
+    if (!ds.rows || !act) return null;
+    const c = { total: 0, band: [0, 0, 0, 0] };
+    for (const r of ds.rows) {
+      const a = act.of(r);
+      if (!a) continue;
+      c.total++;
+      c.band[bandOfLast(a.last, act.now)]++;
+    }
+    return c;
+  }, [ds.rows, act]);
+  const chip = (on: boolean) => `tap inline-flex h-7 cursor-pointer items-center gap-1 rounded-full border px-2.5 ${on ? "border-brand bg-brand/10 font-semibold text-brand" : "border-[var(--color-line)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-2)]"}`;
   const uSectors = useMemo(() => (ds.rows ? distinctSectors(ds.rows) : []), [ds.rows]);
   const uLocs = useMemo(() => (ds.rows ? distinctBy(ds.rows, (r) => addressLocality(r.address)) : []), [ds.rows]);
 
@@ -268,7 +291,7 @@ export default function MetersManager({
     const head = [
       "Nr. contor", "Abonat", "Cont personal", "Contract", "Adresă", "Consumator", "Status", "Instalat", "Sigiliu", "Scos la", "Citire anterioară (m³)", "Data citirii anterioare",
       "Citire curentă (m³)", "Data citirii", "Consum (m³)", "Sursa citirii", "Apă: volum (m³)", "Apă: sumă (MDL)", "Canal: volum (m³)", "Canal: sumă (MDL)", "Contoare active la abonat", "Factură",
-      "Status factură", "De achitat (MDL)", "Telefon", "Email", "Ultima verificare metrologică", "Scadență verificare metrologică", "Neregulă",
+      "Status factură", "De achitat (MDL)", "Telefon", "Email", "Ultima verificare metrologică", "Scadență verificare metrologică", "Neregulă", "Activitate", "Ultima activitate",
     ].map((h) => esc(t(h)));
     const lines = [head.join(";")];
     for (const r of localList) {
@@ -278,6 +301,7 @@ export default function MetersManager({
           r.curr, dmy(r.currDate), r.consum, enumLabel(r.sursa, t), r.apaVol, r.apaSum, r.canalVol, r.canalSum, r.meterCount, r.invoice?.number,
           r.invoice ? t(INVOICE_STATUS[r.invoice.status as InvoiceStatusKey]?.label ?? r.invoice.status) : "", r.invoice?.grandTotal, r.phone, r.email, dmy(r.metroVerified), dmy(r.metroDue),
           r.issue ? ((ISSUE_KINDS as readonly string[]).includes(r.issue) ? t(ISSUE_LABELS[r.issue as (typeof ISSUE_KINDS)[number]]) : r.issue) : "",
+          ...(() => { const a = act?.of(r); return a ? [t(ACT_SHORT[bandOfLast(a.last, act!.now)]), a.last > 0 ? new Date(a.last).toLocaleString(tag) : ""] : ["", ""]; })(),
         ].map(esc).join(";"),
       );
     }
@@ -293,12 +317,35 @@ export default function MetersManager({
     toast.success(t("{n} contoare exportate.", { n: nf(localList.length) }));
   }
 
+  const actWhen = (ms: number) => new Date(ms).toLocaleString(tag, { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" });
+  const actTitle = (r: MeterRowBase): string => {
+    const a = act?.of(r);
+    return a ? `${t("Ultima activitate")}: ${a.last > 0 ? actWhen(a.last) : "—"}` : "";
+  };
+
   const water = (vol: number | null, sum: number | null) => (vol == null && sum == null ? null : `${vol == null ? "—" : num(vol)} m³ · ${sum == null ? "—" : `${money(sum)} MDL`}`);
 
   // ── Coloane (ca la Sarcini): se mută, se ascund, se redimensionează și se colorează din „⚙ Coloane”; alegerea rămâne salvată în browser („Resetează” revine la cele de la început). ──
   const dash = <Dash />;
   const columns: Col<MeterRowBase>[] = [
     { key: "contor", label: "Nr. contor", minW: 110, sticky: true, sort: (r) => r.contor, render: (r) => <MeterLink id={r.id} contor={r.contor} /> },
+    {
+      key: "actOn", label: "Activ", minW: 46, sort: (r) => { const a = act?.of(r); return a ? 4 - bandOfLast(a.last, act!.now) : null; },
+      render: (r) => { const a = act?.of(r); return a ? <ActivityDot band={bandOfLast(a.last, act!.now)} title={actTitle(r)} /> : dash; },
+    },
+    {
+      key: "actAt", label: "Activitate", minW: 80, sort: (r) => act?.of(r)?.last ?? null,
+      render: (r) => {
+        const a = act?.of(r);
+        if (!a) return dash;
+        const b = bandOfLast(a.last, act!.now);
+        return <span className={`whitespace-nowrap font-semibold ${ACT_TEXT[b]}`} title={actTitle(r)}>{t(ACT_SHORT[b])}</span>;
+      },
+    },
+    {
+      key: "actLast", label: "Ultima activitate", minW: 120, sort: (r) => act?.of(r)?.last ?? null,
+      render: (r) => { const a = act?.of(r); return a && a.last > 0 ? <span className="whitespace-nowrap tabular-nums">{actWhen(a.last)}</span> : dash; },
+    },
     { key: "name", label: "Abonat", minW: 190, maxW: 260, sort: (r) => r.name, render: (r) => r.name },
     { key: "account", label: "Cont / contract", minW: 95, sort: (r) => r.account ?? r.contract ?? "", render: (r) => r.account ?? r.contract ?? "—" },
     { key: "address", label: "Adresă", minW: 210, maxW: 300, sort: (r) => r.address ?? "", render: (r) => r.address ?? dash },
@@ -475,6 +522,10 @@ export default function MetersManager({
           <option value="axioma">{t("Doar Axioma (fără contor în 1C)")}</option>
           <option value="lorawan">{t("Doar LoRaWAN fără abonat în 1C")}</option>
         </select>
+        <select value={filters.activity} onChange={(e) => setFilter({ activity: e.target.value as ActFilter })} className={fld(filters.activity)} aria-label={t("Activitate LoRaWAN")}>
+          <option value="">{t("Activitate LoRaWAN: toate")}</option>
+          {ACT_VALUES.map((v, i) => <option key={v} value={v}>{t("Activitate LoRaWAN")}: {t(ACT_SHORT[i])}</option>)}
+        </select>
         <select value={filters.debt} onChange={(e) => setFilter({ debt: e.target.value as MeterFilters["debt"] })} className={fld(filters.debt)} aria-label={t("Datorie")}>
           <option value="">{t("Sold: toate")}</option>
           <option value="has">{t("Cu datorie")}</option>
@@ -525,6 +576,17 @@ export default function MetersManager({
         )}
       </div>
 
+      {actCounts && actCounts.total > 0 && (
+        <div className="mb-1.5 flex flex-wrap items-center gap-1.5 text-[11px]" role="group" aria-label={t("Activitate LoRaWAN")} data-activity-chips="">
+          <span className="text-ink-soft">📡 LoRaWAN:</span>
+          {ACT_VALUES.map((v, i) => (
+            <button key={v} type="button" aria-pressed={filters.activity === v} onClick={() => setFilter({ activity: filters.activity === v ? "" : v })} className={chip(filters.activity === v)}>
+              <ActivityDot band={i as 0 | 1 | 2 | 3} /> {t(ACT_SHORT[i])} <b className="tabular-nums">{nf(actCounts.band[i])}</b>
+            </button>
+          ))}
+        </div>
+      )}
+
       {loading && <div className="mb-2 h-0.5 animate-pulse rounded-full bg-brand opacity-60" />}
       {error && (
         <p className="mb-2 flex items-center justify-between gap-3 rounded-lg bg-st-cancelled/10 px-3 py-2 text-sm text-st-cancelled">
@@ -550,7 +612,7 @@ export default function MetersManager({
         onRowClick={(r) => setDetailRow(r)}
         rowClickSkipsControls
         rowClassName={(r) => (r.removedAt ? "text-ink-soft" : "")}
-        cardKeys={["contor", "name", "address"]}
+        cardKeys={["contor", "actOn", "actAt", "actLast", "name", "address"]}
       />
 
       {detailRow && (

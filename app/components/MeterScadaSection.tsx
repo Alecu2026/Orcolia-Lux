@@ -39,7 +39,7 @@ export default function MeterScadaSection({ scada }: { scada: ScadaInfo | null |
       <Item label={t("Antenă")} value={scada.gw?.name} />
       <Item label={t("Semnal (RSSI / SNR)")} value={scada.gw && scada.gw.rssi !== null ? `${scada.gw.rssi} dBm${scada.gw.snr !== null ? ` / ${scada.gw.snr} dB` : ""}` : null} />
       <Item label={t("Distanță până la antenă")} value={scada.gw?.km != null ? `${scada.gw.km.toLocaleString(tag)} km` : null} />
-      <Item label={t("Ultima transmisie")} value={when(scada.gw?.at ?? null) ?? when(scada.lastActivity)} />
+      <Item label={t("Ultima transmisie (la preluarea din SCADA)")} value={when(scada.gw?.at ?? null) ?? when(scada.lastActivity)} />
       <div className="px-3 py-2">
         {scada.hasPhoto ? (
           <button type="button" onClick={() => setBig((v) => !v)} className="block w-full cursor-zoom-in text-left" aria-expanded={big} title={t("Mărește / micșorează poza")}>

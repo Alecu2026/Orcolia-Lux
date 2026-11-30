@@ -59,7 +59,7 @@ export default function ScadaSyncCard({ initial }: { initial: ScadaStatus }) {
   return (
     <section className="mt-6 rounded-2xl border border-[var(--color-line)] p-4" data-scada-card="">
       <h2 className="text-base font-bold">{t("Locații, antene și poze (SCADA)")}</h2>
-      <p className="mt-0.5 text-sm text-ink-soft">{t("Din ThingsBoard (doar citire), pentru toate contoarele: poziția, adresa de montare, antena care le aude și poza. Apar în fișa fiecărui contor și pe hartă. Datele se aduc singure în fiecare zi la 22:30.")}</p>
+      <p className="mt-0.5 text-sm text-ink-soft">{t("Din ThingsBoard (doar citire), pentru toate contoarele: poziția, adresa de montare, antena care le aude și poza. Apar în fișa fiecărui contor și pe hartă. Datele se aduc o singură dată; „Sincronizează acum” le aduce din nou, dacă e nevoie.")}</p>
       {!st.configured && <p className="mt-3 rounded-xl bg-st-progress/10 p-3 text-sm font-medium text-st-progress">{t("Nu e configurat: lipsesc SCADA_URL / SCADA_USER / SCADA_PASS în configurația serverului.")}</p>}
       <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-5">
         {cell(t("Contoare în SCADA"), st.total)}

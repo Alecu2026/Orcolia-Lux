@@ -1,74 +1,91 @@
 import "server-only";
 import type { Document } from "mongodb";
+import { overlayAntennas, type LivePair } from "../antene-overlay";
 import { KM_EDGES, NO_QUERY, bandOf, passes, queryActive, queryString, type GwQuery } from "../gw-filter";
 import { col } from "../mongo-raw";
-import { validPos } from "../scada-meters";
-import type { GwDetail, GwDevice, GwLines, GwRow, GwState, GwSummary } from "./gateways";
+import { GATEWAYS, GW_DEV, type GwDetail, type GwDevice, type GwLines, type GwRow, type GwState, type GwSummary } from "./gateways";
+import { getMeterActivity } from "./meter-activity";
 import { SCADA_COLLECTION } from "./scada-meters";
 
 /**
- * Pagina „Antene” (test, doar super-admin): antenele și contoarele auzite de fiecare, din datele aduse din SCADA (ThingsBoard) pentru TOATE contoarele: pentru fiecare contor, antena care i-a auzit
- * ultimul mesaj (nume, poziție, semnal, ora) și distanța contor ↔ antenă (vezi lib/services/scada-meters.ts). Acoperire imediată pentru toate contoarele, fără să așteptăm să se adune mesaje prin API.
- * Formele răspunsurilor sunt cele ale hărții de antene din moldovagaz (GwSummary / GwDetail), ca să meargă aceeași componentă. Doar citire din baza noastră; nu atinge SCADA.
- *  - o antenă = un grup de contoare al căror ultim mesaj a trecut prin ea; „contoare auzite” = câte sunt în grup (nu și cele pe care le aude uneori, dar nu ultima dată);
- *  - starea antenei: după cel mai nou „ultim mesaj” din grup (activă < 1 h, lentă < 24 h, altfel oprită).
+ * Pagina „Antene” (test, doar super-admin): antenele și contoarele auzite de fiecare. Punctul de plecare e preluarea unică din SCADA (poziția fiecărui contor, antena ultimului mesaj,
+ * semnalul), iar mesajele primite prin Integrare API o țin la zi (vezi lib/antene-overlay.ts). Formele răspunsurilor sunt cele ale hărții de antene din moldovagaz (GwSummary / GwDetail),
+ * ca să meargă aceeași componentă. Doar citire din baza noastră; nu atinge SCADA.
+ *  - o antenă „aude” contoarele al căror ultim mesaj a trecut prin ea (nu și cele pe care le aude uneori, dar nu ultima dată);
+ *  - starea antenei: după cel mai nou mesaj auzit (activă < 1 h, lentă < 24 h, altfel oprită).
  */
 const ONLINE_MS = 3_600_000, SLOW_MS = 24 * 3_600_000;
 const MAX_LINES = 10_000;
 const stateOf = (last: number, now: number): GwState => (now - last < ONLINE_MS ? "on" : now - last < SLOW_MS ? "slow" : "off");
 const r1 = (x: number) => Math.round(x * 10) / 10;
 
-let sumCache: { at: number; v: GwSummary } | null = null;
+let linkCache: { at: number; p: Promise<ReturnType<typeof overlayAntennas>> } | null = null;
+/** contoarele și antenele (preluarea SCADA + datele vii), ținute 30 s și folosite de toate răspunsurile */
+function links(): Promise<ReturnType<typeof overlayAntennas>> {
+  const now = Date.now();
+  if (linkCache && now - linkCache.at < 30_000) return linkCache.p;
+  const p = (async () => {
+    const [docs, gws, pairs] = await Promise.all([
+      (await col<Document>(SCADA_COLLECTION)).find({}, { projection: { name: 1, la: 1, lo: 1, km: 1, act: 1, gw: 1 } }).limit(60_000).toArray(),
+      (await col<Document>(GATEWAYS)).find({}, { projection: { name: 1, la: 1, lo: 1, last: 1 } }).toArray(),
+      (await col<Document>(GW_DEV)).find({}, { projection: { g: 1, m: 1, last: 1, rl: 1, sl: 1 } }).batchSize(5000).toArray(),
+    ]);
+    return overlayAntennas(docs, gws, pairs as unknown as LivePair[]);
+  })();
+  linkCache = { at: now, p };
+  p.catch(() => { if (linkCache?.p === p) linkCache = null; });
+  return p;
+}
 
-/** Lista antenelor cu câte contoare aud, semnalul mediu și ultima activitate. Se reține 30 s. */
+/** Lista antenelor cu câte contoare aud, semnalul mediu și ultima activitate. */
 export async function antenneSummary(): Promise<GwSummary> {
   const now = Date.now();
-  if (sumCache && now - sumCache.at < 30_000) return sumCache.v;
-  const coll = await col<Document>(SCADA_COLLECTION);
-  const groups = await coll
-    .aggregate([
-      { $match: { "gw.id": { $type: "string" } } },
-      { $group: { _id: "$gw.id", name: { $first: "$gw.name" }, n: { $sum: 1 }, last: { $max: "$gw.at" }, rssi: { $avg: "$gw.rssi" }, snr: { $avg: "$gw.snr" }, la: { $avg: "$gw.la" }, lo: { $avg: "$gw.lo" } } },
-    ])
-    .toArray();
-  const rows: GwRow[] = groups.map((g): GwRow => {
-    const pos = validPos(g.la, g.lo);
-    const last = Number(g.last) || 0;
+  const { meters, antennas } = await links();
+  const agg = new Map<string, { n: number; last: number; rs: number; nr: number; ss: number; ns: number }>();
+  for (const m of meters) {
+    if (!m.gw) continue;
+    let g = agg.get(m.gw);
+    if (!g) agg.set(m.gw, (g = { n: 0, last: 0, rs: 0, nr: 0, ss: 0, ns: 0 }));
+    g.n++;
+    g.last = Math.max(g.last, m.at);
+    if (m.rssi !== null) { g.rs += m.rssi; g.nr++; }
+    if (m.snr !== null) { g.ss += m.snr; g.ns++; }
+  }
+  const rows: GwRow[] = [...antennas].map(([id, a]): GwRow => {
+    const g = agg.get(id);
+    const last = Math.min(now, Math.max(a.heard, g?.last ?? 0)), n = g?.n ?? 0;
     return {
-      id: String(g._id), name: String(g.name || g._id), la: pos?.[0] ?? null, lo: pos?.[1] ?? null, n: g.n, last, state: stateOf(last, now),
-      devices: g.n, primary: g.n, exclusive: 0, rssi: typeof g.rssi === "number" ? r1(g.rssi) : null, snr: typeof g.snr === "number" ? r1(g.snr) : null,
+      id, name: a.name, la: a.la, lo: a.lo, n, last, state: stateOf(last, now),
+      devices: n, primary: n, exclusive: 0, rssi: g?.nr ? r1(g.rs / g.nr) : null, snr: g?.ns ? r1(g.ss / g.ns) : null,
     };
   });
   rows.sort((a, b) => b.devices - a.devices);
   const c = (s: GwState) => rows.filter((r) => r.state === s).length;
-  const v: GwSummary = { total: rows.length, located: rows.filter((r) => r.la !== null).length, on: c("on"), slow: c("slow"), off: c("off"), rows, at: now };
-  sumCache = { at: now, v };
-  return v;
+  return { total: rows.length, located: rows.filter((r) => r.la !== null).length, on: c("on"), slow: c("slow"), off: c("off"), rows, at: now };
 }
 
 export type AntenneMeters = {
   /** antenele care apar la contoare (indicele din `g`) */
   gw: { id: string; name: string }[];
-  /** coloane paralele, un contor pe poziție: poziție (la ~1 m), numărul contorului, indicele antenei care l-a auzit (-1 = niciuna) și semnalul (0 = necunoscut), distanța până la ea în km (-1 = necunoscută) și ora ultimului mesaj (ms, 0 = necunoscută), pentru filtrul hărții */
-  la: number[]; lo: number[]; n: string[]; g: number[]; rs: number[]; km: number[]; t: number[];
+  /** coloane paralele, un contor pe poziție: poziție (la ~1 m), numărul contorului, indicele antenei care l-a auzit (-1 = niciuna) și semnalul (0 = necunoscut), distanța până la ea în km (-1 = necunoscută) și ora ultimului mesaj (ms, 0 = necunoscută), pentru filtrul hărții; `a` = ultima activitate a contorului (ms, 0 = necunoscută), pentru culoarea punctului */
+  la: number[]; lo: number[]; n: string[]; g: number[]; rs: number[]; km: number[]; t: number[]; a: number[];
 };
 let ptsCache: { at: number; v: AntenneMeters } | null = null;
-/** Toate contoarele cu poziție din SCADA (≈8 000), pentru punctele și grupurile de pe hartă. Se reține 5 minute. */
+/** Toate contoarele cu poziție (≈8 000), pentru punctele și grupurile de pe hartă. Se reține 60 s (ultima activitate se schimbă). */
 export async function antenneMeters(): Promise<AntenneMeters> {
   const now = Date.now();
-  if (ptsCache && now - ptsCache.at < 300_000) return ptsCache.v;
-  const docs = await (await col<Document>(SCADA_COLLECTION)).find({ la: { $type: "number" } }, { projection: { la: 1, lo: 1, name: 1, gw: 1, km: 1 } }).limit(60_000).toArray();
-  const v: AntenneMeters = { gw: [], la: [], lo: [], n: [], g: [], rs: [], km: [], t: [] };
+  if (ptsCache && now - ptsCache.at < 60_000) return ptsCache.v;
+  const [{ meters, antennas }, activity] = await Promise.all([links(), getMeterActivity()]);
+  const v: AntenneMeters = { gw: [], la: [], lo: [], n: [], g: [], rs: [], km: [], t: [], a: [] };
   const at = new Map<string, number>();
-  for (const d of docs) {
-    const pos = validPos(d.la, d.lo);
-    if (!pos) continue;
+  for (const m of meters) {
+    if (m.la === null || m.lo === null) continue;
     let gi = -1;
-    const gid = typeof d.gw?.id === "string" && d.gw.id ? d.gw.id : null;
-    if (gid) { gi = at.get(gid) ?? -1; if (gi < 0) { gi = v.gw.length; at.set(gid, gi); v.gw.push({ id: gid, name: String(d.gw.name || gid) }); } }
-    v.la.push(Math.round(pos[0] * 1e5) / 1e5); v.lo.push(Math.round(pos[1] * 1e5) / 1e5);
-    v.n.push(String(d.name ?? d._id).replace(/^s(?=d)/i, "")); v.g.push(gi); v.rs.push(typeof d.gw?.rssi === "number" ? Math.round(d.gw.rssi) : 0);
-    v.km.push(typeof d.km === "number" ? d.km : -1); v.t.push(Number(d.gw?.at) || 0);
+    if (m.gw) { gi = at.get(m.gw) ?? -1; if (gi < 0) { gi = v.gw.length; at.set(m.gw, gi); v.gw.push({ id: m.gw, name: antennas.get(m.gw)?.name ?? m.gw }); } }
+    v.la.push(Math.round(m.la * 1e5) / 1e5); v.lo.push(Math.round(m.lo * 1e5) / 1e5);
+    v.n.push(m.name); v.g.push(gi); v.rs.push(m.rssi === null ? 0 : Math.round(m.rssi));
+    v.km.push(m.km ?? -1); v.t.push(m.at);
+    v.a.push(activity.m[m.key] ?? 0);
   }
   ptsCache = { at: now, v };
   return v;
@@ -80,9 +97,7 @@ export async function antenneMatches(q: GwQuery): Promise<Record<string, number>
   const key = queryString(q), hit = matchCache.get(key);
   if (hit && Date.now() - hit.at < 10_000) return hit.v;
   const out: Record<string, number> = {};
-  for (const d of await (await col<Document>(SCADA_COLLECTION)).find({ "gw.id": { $type: "string" } }, { projection: { "gw.id": 1, "gw.at": 1, km: 1 } }).toArray()) {
-    if (passes(q, typeof d.km === "number" ? d.km : null, Number(d.gw?.at) || 0)) out[String(d.gw.id)] = (out[String(d.gw.id)] ?? 0) + 1;
-  }
+  for (const m of (await links()).meters) if (m.gw && passes(q, m.km, m.at)) out[m.gw] = (out[m.gw] ?? 0) + 1;
   matchCache.set(key, { at: Date.now(), v: out });
   if (matchCache.size > 40) matchCache.delete(matchCache.keys().next().value as string);
   return out;
@@ -99,14 +114,9 @@ function linesOf(byKm: GwDevice[]): GwLines {
 export async function antenneDetail(id: string, lite = false, q: GwQuery = NO_QUERY): Promise<GwDetail | null> {
   const row = (await antenneSummary()).rows.find((r) => r.id === id);
   if (!row) return null;
-  const docs = await (await col<Document>(SCADA_COLLECTION)).find({ "gw.id": id }, { projection: { gw: 1, la: 1, lo: 1, km: 1, act: 1, name: 1 } }).limit(20_000).toArray();
-  const all: GwDevice[] = docs.map((d) => {
-    const pos = validPos(d.la, d.lo);
-    return {
-      id: String(d._id), name: String(d.name ?? d._id).replace(/^s(?=\d)/i, ""), branch: null, la: pos?.[0] ?? null, lo: pos?.[1] ?? null, km: typeof d.km === "number" ? d.km : null,
-      rssi: typeof d.gw?.rssi === "number" ? d.gw.rssi : null, snr: typeof d.gw?.snr === "number" ? d.gw.snr : null, n: 1, last: Number(d.gw?.at) || 0, ts: Number(d.act) || 0, volume: null,
-    };
-  });
+  const all: GwDevice[] = (await links()).meters.filter((m) => m.gw === id).map((m) => ({
+    id: m.key, name: m.name, branch: null, la: m.la, lo: m.lo, km: m.km, rssi: m.rssi, snr: m.snr, n: 1, last: m.at, ts: m.act, volume: null,
+  }));
   const inF = queryActive(q) ? all.filter((d) => passes(q, d.km, d.last)) : all;
   const bands = new Array<number>(KM_EDGES.length + 1).fill(0);
   let bandsUnknown = 0;

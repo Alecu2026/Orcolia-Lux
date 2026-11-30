@@ -2,173 +2,184 @@
 
 import L from "leaflet";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { buildClusters, mercX, mercY, worldSize, type Clusters } from "@/lib/geo";
+import { buildClusters, worldSize, type Clusters } from "@/lib/geo";
 import { passes, type GwQuery } from "@/lib/gw-filter";
+import { ACT_COLORS, ACT_SHORT, bandOfLast } from "@/lib/meter-activity";
 import { gwGet } from "./gw-fetch";
 
 /**
- * Contoarele pe harta antenelor, ca în moldovagaz: grupuri cu NUMĂRUL de contoare (click = mărește), iar la zoom 17 și peste fiecare contor e un punct.
- * Totul se desenează pe canvas, nu ca elemente separate (rapid și la mii de contoare). Când e aleasă o antenă, contoarele ei apar ca puncte colorate după semnal
- * (verde ≥ −105 dBm, galben ≥ −115, roșu mai slab, gri necunoscut), exact la capetele liniilor, iar restul rămân grupate, estompate.
+ * Contoarele pe harta antenelor, ca în moldovagaz: grupuri cu NUMĂRUL de contoare (click = mărește), iar la zoom 17 și peste fiecare contor e un punct, colorat după ultima
+ * activitate (verde sub 24 h, galben 1–7 zile, roșu peste 7 zile, gri necunoscut). Când e aleasă o antenă rămân doar contoarele auzite de ea (cele din filtru), deci numerele
+ * din grupuri sunt ale antenei, iar liniile ajung la ele. Totul se desenează pe UN canvas, deasupra liniilor (numerele nu sunt tăiate de ele), aliniat la pixelii ecranului.
  */
-type Pts = { gw: { id: string; name: string }[]; la: number[]; lo: number[]; n: string[]; g: number[]; rs: number[]; km: number[]; t: number[] };
-/** contorul i e auzit de antena `sel` și trece de filtrul pornit */
-const isHeard = (p: Pts, i: number, sel: number, q: GwQuery | null): boolean => sel >= 0 && p.g[i] === sel && (!q || passes(q, p.km[i] < 0 ? null : p.km[i], p.t[i]));
+type Pts = { gw: { id: string; name: string }[]; la: number[]; lo: number[]; n: string[]; g: number[]; rs: number[]; km: number[]; t: number[]; a: number[] };
+type Data = { p: Pts; now: number };
 
 const CELL = 46;
 const NO_CLUSTER_ZOOM = 17;
-const BAND = ["#0ca30c", "#fab219", "#d03b3b", "#898781"];
-const band = (r: number): number => (r === 0 ? 3 : r >= -105 ? 0 : r >= -115 ? 1 : 2);
+const ACCENT = "#2166c0";
+const REFRESH_MS = 60_000;
 const compact = (n: number) => (n >= 10_000 ? `${Math.round(n / 1000)}K` : n >= 1000 ? `${(n / 1000).toFixed(1).replace(".0", "")}K` : String(n));
 const radiusFor = (n: number): number => {
   let w = 0;
-  for (const ch of compact(n)) w += ch === "." ? 3 : ch === "K" ? 7.5 : 6.7;
-  return Math.max(8.5, w / 2 + 4.5);
+  for (const ch of compact(n)) w += ch === "." ? 3.5 : ch === "K" ? 8.5 : 7.4;
+  return Math.max(11, w / 2 + 5.5);
 };
+const dotFor = (z: number) => (z >= 15 ? 7 : 5.5);
 const nf = new Intl.NumberFormat("ro-RO");
+const when = (ms: number) => new Date(ms).toLocaleString("ro-RO", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" });
+
+/** contoarele de pe hartă: toate, sau (cu o antenă aleasă) cele auzite de ea care trec de filtrul pornit */
+function shownOf(p: Pts, sel: number, q: GwQuery | null): Int32Array {
+  const out: number[] = [];
+  for (let i = 0; i < p.la.length; i++) if (sel < 0 || (p.g[i] === sel && (!q || passes(q, p.km[i] < 0 ? null : p.km[i], p.t[i])))) out.push(i);
+  return Int32Array.from(out);
+}
 
 export default function MeterDots({ map, selected, query, onOpen }: { map: L.Map | null; selected: string | null; query: GwQuery | null; onOpen: (name: string) => void }) {
-  /* două canvasuri: grupurile stau SUB liniile antenei, punctele antenei alese DEASUPRA lor (la capetele liniilor) */
   const cvRef = useRef<HTMLCanvasElement>(null);
-  const topRef = useRef<HTMLCanvasElement>(null);
-  const [pts, setPts] = useState<Pts | null>(null);
-  const live = useRef<{ pts: Pts | null; sel: number; rest: Int32Array; heard: Int32Array }>({ pts: null, sel: -1, rest: new Int32Array(0), heard: new Int32Array(0) });
+  const [data, setData] = useState<Data | null>(null);
+  const live = useRef<{ data: Data | null; shown: Int32Array; picked: string | null }>({ data: null, shown: new Int32Array(0), picked: null });
   const cache = useRef<{ zoom: number; cl: Clusters }[]>([]);
   const raf = useRef(0);
-  /** contorul pe care s-a apăsat: cardul lui în colțul hărții + un inel în jurul punctului */
-  const [picked, setPicked] = useState<number | null>(null);
-  const ring = useRef<number | null>(null);
+  /** contorul pe care s-a apăsat (numărul lui, ca să rămână ales și după reîmprospătare) */
+  const [picked, setPicked] = useState<string | null>(null);
+  // pe telefon legenda pornește strânsă (altfel acoperă harta)
+  const [legend, setLegend] = useState(() => typeof window !== "undefined" && !window.matchMedia("(max-width: 640px)").matches);
 
   const draw = useCallback(() => {
     raf.current = 0;
-    const cv = cvRef.current, top = topRef.current, { pts: p, sel, rest, heard } = live.current;
-    if (!map || !cv || !top || !p) return;
-    const size = map.getSize(), dpr = window.devicePixelRatio || 1;
-    const prepare = (c: HTMLCanvasElement) => {
-      if (c.width !== Math.round(size.x * dpr) || c.height !== Math.round(size.y * dpr)) {
-        c.width = Math.round(size.x * dpr); c.height = Math.round(size.y * dpr); c.style.width = `${size.x}px`; c.style.height = `${size.y}px`;
-      }
-      const ctx = c.getContext("2d");
-      if (!ctx) return null;
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.clearRect(0, 0, size.x, size.y);
-      ctx.lineWidth = 1.75; ctx.strokeStyle = "#ffffff";
-      return ctx;
-    };
-    const ctx = prepare(cv), tx = prepare(top);
-    if (!ctx || !tx) return;
+    const cv = cvRef.current, { data: d, shown, picked: pk } = live.current;
+    if (!map || !cv || !d) return;
+    const p = d.p, size = map.getSize(), dpr = window.devicePixelRatio || 1;
+    if (cv.width !== Math.round(size.x * dpr) || cv.height !== Math.round(size.y * dpr)) {
+      cv.width = Math.round(size.x * dpr); cv.height = Math.round(size.y * dpr); cv.style.width = `${size.x}px`; cv.style.height = `${size.y}px`;
+    }
+    const ctx = cv.getContext("2d");
+    if (!ctx) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, size.x, size.y);
     const z = map.getZoom();
     let cl = cache.current.find((c) => c.zoom === z)?.cl;
-    if (!cl) { cl = buildClusters(p.la, p.lo, rest, z, z >= NO_CLUSTER_ZOOM ? 0 : CELL); cache.current = [{ zoom: z, cl }, ...cache.current].slice(0, 4); }
+    if (!cl) { cl = buildClusters(p.la, p.lo, shown, z, z >= NO_CLUSTER_ZOOM ? 0 : CELL); cache.current = [{ zoom: z, cl }, ...cache.current].slice(0, 4); }
     const c0 = map.project(map.getCenter(), z), ox = c0.x - size.x / 2, oy = c0.y - size.y / 2;
-    const dot = z >= 15 ? 6.5 : 5;
-    ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.font = "600 11px system-ui, sans-serif";
-    ctx.globalAlpha = sel >= 0 ? 0.45 : 1;
+    const dot = dotFor(z);
+    const snap = (v: number) => Math.round(v * dpr) / dpr; // pe pixel întreg: cifre și margini clare
+    ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.font = "700 12px system-ui, -apple-system, 'Segoe UI', sans-serif";
+    ctx.lineWidth = 2; ctx.strokeStyle = "#ffffff";
+    let ring: [number, number] | null = null;
     for (let c = 0; c < cl.n; c++) {
-      const sx = cl.x[c] - ox, sy = cl.y[c] - oy;
+      const sx = snap(cl.x[c] - ox), sy = snap(cl.y[c] - oy);
       if (sx < -30 || sx > size.x + 30 || sy < -30 || sy > size.y + 30) continue;
       const n = cl.cnt[c];
       ctx.beginPath();
-      if (n === 1) { ctx.arc(sx, sy, dot, 0, 6.2832); ctx.fillStyle = "#2a78d6"; ctx.fill(); ctx.stroke(); }
-      else { ctx.arc(sx, sy, radiusFor(n), 0, 6.2832); ctx.fillStyle = "rgba(42,120,214,0.88)"; ctx.fill(); ctx.stroke(); ctx.fillStyle = "#ffffff"; ctx.fillText(compact(n), sx, sy + 0.5); }
+      if (n === 1) {
+        const i = cl.rep[c];
+        ctx.arc(sx, sy, dot, 0, 6.2832); ctx.fillStyle = ACT_COLORS[bandOfLast(p.a[i], d.now)]; ctx.fill(); ctx.stroke();
+        if (pk !== null && p.n[i] === pk) ring = [sx, sy];
+      } else {
+        ctx.arc(sx, sy, radiusFor(n), 0, 6.2832); ctx.fillStyle = ACCENT; ctx.fill(); ctx.stroke(); ctx.fillStyle = "#ffffff"; ctx.fillText(compact(n), sx, sy + 0.5);
+      }
     }
-    ctx.globalAlpha = 1;
-    // contoarele auzite de antena aleasă: puncte colorate după semnal
-    const w = worldSize(z);
-    for (let k = 0; k < heard.length; k++) {
-      const i = heard[k], sx = mercX(p.lo[i], w) - ox, sy = mercY(p.la[i], w) - oy;
-      if (sx < -10 || sx > size.x + 10 || sy < -10 || sy > size.y + 10) continue;
-      tx.beginPath(); tx.arc(sx, sy, dot, 0, 6.2832); tx.fillStyle = BAND[band(p.rs[i])]; tx.fill(); tx.stroke();
-    }
-    const m = ring.current;
-    if (m !== null && m < p.la.length) {
-      const sx = mercX(p.lo[m], w) - ox, sy = mercY(p.la[m], w) - oy;
-      tx.beginPath(); tx.arc(sx, sy, dot + 5, 0, 6.2832);
-      tx.lineWidth = 4; tx.strokeStyle = "#ffffff"; tx.stroke();
-      tx.lineWidth = 2.5; tx.strokeStyle = "#2a78d6"; tx.stroke();
+    if (ring) {
+      ctx.beginPath(); ctx.arc(ring[0], ring[1], dot + 5, 0, 6.2832);
+      ctx.lineWidth = 4.5; ctx.strokeStyle = "#ffffff"; ctx.stroke();
+      ctx.lineWidth = 2.5; ctx.strokeStyle = ACCENT; ctx.stroke();
     }
   }, [map]);
   const schedule = useCallback(() => { if (!raf.current) raf.current = requestAnimationFrame(draw); }, [draw]);
 
-  useEffect(() => { ring.current = picked; schedule(); }, [picked, schedule]);
-
-  /** câte contoare sunt pe hartă și, cu o antenă aleasă, câte aude ea */
-  const stat = useMemo(() => {
-    if (!pts) return null;
-    const sel = selected ? pts.gw.findIndex((g) => g.id === selected) : -1;
-    let heard = 0;
-    for (let i = 0; i < pts.la.length; i++) if (isHeard(pts, i, sel, query)) heard++;
-    return { total: pts.la.length, heard, name: sel >= 0 ? pts.gw[sel].name : "" };
-  }, [pts, selected, query]);
-
   useEffect(() => {
     const ac = new AbortController();
-    void gwGet<Pts>("/api/antene?points=1", ac.signal, 300_000).then((d) => { if (d && Array.isArray(d.la)) setPts(d); });
-    return () => ac.abort();
+    const load = () => {
+      if (document.visibilityState !== "visible") return;
+      void gwGet<Pts>("/api/antene?points=1", ac.signal, REFRESH_MS - 5000).then((p) => { if (p && Array.isArray(p.la) && Array.isArray(p.a)) setData({ p, now: Date.now() }); });
+    };
+    load();
+    const iv = setInterval(load, REFRESH_MS);
+    return () => { clearInterval(iv); ac.abort(); };
   }, []);
 
-  /* indecșii: contoarele auzite de antena aleasă (puncte colorate) și restul (grupate) */
-  useEffect(() => {
-    if (!pts) return;
-    const sel = selected ? pts.gw.findIndex((g) => g.id === selected) : -1;
-    const rest: number[] = [], heard: number[] = [];
-    for (let i = 0; i < pts.la.length; i++) (isHeard(pts, i, sel, query) ? heard : rest).push(i);
-    live.current = { pts, sel, rest: Int32Array.from(rest), heard: Int32Array.from(heard) };
-    cache.current = [];
-    schedule();
-  }, [pts, selected, query, schedule]);
+  const view = useMemo(() => {
+    if (!data) return null;
+    const sel = selected ? data.p.gw.findIndex((g) => g.id === selected) : -1;
+    // antena aleasă fără contoare cu poziție: nimic de arătat (nu toate contoarele)
+    const shown = selected && sel < 0 ? new Int32Array(0) : shownOf(data.p, sel, query);
+    const band = [0, 0, 0, 0];
+    for (let k = 0; k < shown.length; k++) band[bandOfLast(data.p.a[shown[k]], data.now)]++;
+    return { shown, band, name: sel >= 0 ? data.p.gw[sel].name : "", selected: !!selected };
+  }, [data, selected, query]);
 
   useEffect(() => {
-    const cv = cvRef.current, top = topRef.current;
-    if (!map || !cv || !top) return;
-    const clear = () => { for (const c of [cv, top]) { const x = c.getContext("2d"); if (x) { x.setTransform(1, 0, 0, 1, 0, 0); x.clearRect(0, 0, c.width, c.height); } } };
+    live.current = { data, shown: view?.shown ?? new Int32Array(0), picked: live.current.picked };
+    cache.current = [];
+    schedule();
+  }, [data, view, schedule]);
+
+  useEffect(() => { live.current.picked = picked; schedule(); }, [picked, schedule]);
+
+  useEffect(() => {
+    const cv = cvRef.current;
+    if (!map || !cv) return;
+    const clear = () => { const x = cv.getContext("2d"); if (x) { x.setTransform(1, 0, 0, 1, 0, 0); x.clearRect(0, 0, cv.width, cv.height); } };
     map.on("move zoom viewreset resize zoomend", schedule);
     map.on("zoomstart", clear);
     /* click pe un grup: se mărește pe el; click pe un contor: cardul lui mic */
     const onClick = (e: L.LeafletMouseEvent) => {
-      const { pts: p, heard } = live.current;
+      const d = live.current.data;
       const z = map.getZoom(), cl = cache.current.find((c) => c.zoom === z)?.cl;
-      if (!p) return;
+      if (!d || !cl) return;
       const c0 = map.project(map.getCenter(), z), size = map.getSize(), ox = c0.x - size.x / 2, oy = c0.y - size.y / 2;
       const px = e.containerPoint.x, py = e.containerPoint.y;
-      let best: { d: number; at: L.LatLngExpression; n: number; i: number } | null = null;
-      const consider = (sx: number, sy: number, r: number, n: number, i: number, at: L.LatLngExpression) => {
-        const d = Math.hypot(sx - px, sy - py);
-        if (d <= r + 4 && (!best || d < best.d)) best = { d, at, n, i };
-      };
-      for (let k = 0; k < heard.length; k++) { const i = heard[k], pt = map.project([p.la[i], p.lo[i]], z); consider(pt.x - ox, pt.y - oy, z >= 15 ? 6.5 : 5, 1, i, [p.la[i], p.lo[i]]); }
-      if (cl) for (let c = 0; c < cl.n; c++) {
-        const n = cl.cnt[c], sx = cl.x[c] - ox, sy = cl.y[c] - oy;
-        if (Math.abs(sx - px) > 40 || Math.abs(sy - py) > 40) continue;
-        consider(sx, sy, n === 1 ? (z >= 15 ? 6.5 : 5) : radiusFor(n), n, cl.rep[c], map.unproject([cl.x[c], cl.y[c]], z));
+      let best = -1, bd = Infinity;
+      for (let c = 0; c < cl.n; c++) {
+        const dist = Math.hypot(cl.x[c] - ox - px, cl.y[c] - oy - py);
+        if (dist <= (cl.cnt[c] === 1 ? dotFor(z) : radiusFor(cl.cnt[c])) + 5 && dist < bd) { bd = dist; best = c; }
       }
-      const b = best as { d: number; at: L.LatLngExpression; n: number; i: number } | null;
-      if (!b) { setPicked(null); return; }
-      if (b.n > 1) { setPicked(null); map.flyTo(b.at, Math.min(map.getMaxZoom(), z + (z >= NO_CLUSTER_ZOOM ? 1 : 2)), { duration: 0.4 }); return; }
-      setPicked(b.i);
+      if (best < 0) { setPicked(null); return; }
+      if (cl.cnt[best] > 1) { setPicked(null); map.flyTo(map.unproject([cl.x[best], cl.y[best]], z), Math.min(map.getMaxZoom(), z + (z >= NO_CLUSTER_ZOOM ? 1 : 2)), { duration: 0.4 }); return; }
+      setPicked(d.p.n[cl.rep[best]]);
     };
     map.on("click", onClick);
     schedule();
     return () => { map.off("move zoom viewreset resize zoomend", schedule); map.off("zoomstart", clear); map.off("click", onClick); if (raf.current) cancelAnimationFrame(raf.current); raf.current = 0; clear(); };
   }, [map, schedule]);
 
-  const card = pts && picked !== null && picked < pts.la.length ? { name: pts.n[picked], gw: pts.g[picked] >= 0 ? pts.gw[pts.g[picked]].name : null, rssi: pts.rs[picked] } : null;
+  const at = data && picked !== null ? data.p.n.indexOf(picked) : -1;
+  const card = data && at >= 0 ? { name: data.p.n[at], gw: data.p.g[at] >= 0 ? data.p.gw[data.p.g[at]].name : null, rssi: data.p.rs[at], last: data.p.a[at], band: bandOfLast(data.p.a[at], data.now) } : null;
+  const title = !view ? "" : view.selected ? `${nf.format(view.shown.length)} contoare auzite${view.name ? ` de ${view.name}` : ""}` : `${nf.format(view.shown.length)} contoare pe hartă`;
 
   return (
     <>
       <canvas ref={cvRef} className="gw-meters" aria-hidden="true" />
-      <canvas ref={topRef} className="gw-meters gw-heard" aria-hidden="true" />
       {card && (
         <div className="gw-mcard" role="dialog" aria-label={`Contor ${card.name}`}>
           <button type="button" className="gw-mclose" aria-label="Închide" onClick={() => setPicked(null)}>×</button>
           <b>Contor {card.name}</b>
+          <div className="gw-mrow"><span className="gw-adot" style={{ background: ACT_COLORS[card.band] }} aria-hidden="true" />{card.last > 0 ? `${ACT_SHORT[card.band]} · ${when(card.last)}` : "fără activitate cunoscută"}</div>
           <div>{card.gw ? `Antenă: ${card.gw}${card.rssi ? ` · ${card.rssi} dBm` : ""}` : "Nicio antenă (încă)"}</div>
           <button type="button" className="btn btn-sm" onClick={() => onOpen(card.name)}>Deschide în Contoare</button>
         </div>
       )}
-      {stat && (
-        <div className="gw-count" role="status" aria-live="polite">
-          {stat.name ? `${nf.format(stat.heard)} din ${nf.format(stat.total)} contoare auzite de ${stat.name}` : `${nf.format(stat.total)} contoare pe hartă`}
+      {view && (
+        <div className={`gw-mleg${legend ? "" : " gw-mleg-min"}`} aria-label="Legenda contoarelor">
+          <button type="button" className="gw-mleg-t" aria-expanded={legend} onClick={() => setLegend((v) => !v)}>
+            <span role="status" aria-live="polite">{title}</span>
+            <span aria-hidden="true">{legend ? "▾" : "▴"}</span>
+          </button>
+          {legend && (
+            <>
+              {ACT_SHORT.map((label, k) => (
+                <div key={label} className="gw-mleg-row">
+                  <span className="gw-adot" style={{ background: ACT_COLORS[k] }} aria-hidden="true" />
+                  <span>{k === 0 ? "date în ultimele 24 h" : k === 1 ? "acum 1–7 zile" : k === 2 ? "mai vechi de 7 zile" : "fără activitate"}</span>
+                  <b>{nf.format(view.band[k])}</b>
+                </div>
+              ))}
+              <div className="gw-mleg-row"><span className="gw-adot" style={{ background: ACCENT }} aria-hidden="true" /><span>grup (click = mărește)</span><b /></div>
+              {view.selected && <div className="gw-mleg-note">culoarea liniei = semnalul antenei</div>}
+            </>
+          )}
         </div>
       )}
     </>
