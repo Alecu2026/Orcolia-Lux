@@ -7,11 +7,15 @@
   100% { box-shadow: 0 0 0 0 transparent; }
 }
 .antene .mapwrap { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 10px; }
+/* ecran complet: harta singură pe tot ecranul (fără antet, bară de jos, margini); fără suport pentru ecranul complet al browserului (iPhone) acoperă pagina cu poziție fixă */
 .antene .mapwrap:fullscreen,
-.antene .mapwrap.map-pseudo { padding: 12px; background: var(--surface); }
-.antene .mapwrap.map-pseudo { position: fixed; inset: 0; z-index: 2000; }
+.antene .mapwrap.map-pseudo { padding: 0; gap: 0; background: var(--surface); height: 100dvh !important; min-height: 0 !important; scroll-margin-top: 0; }
+.antene .mapwrap.map-pseudo { position: fixed; inset: 0; z-index: 3000; width: auto; }
 .antene .mapwrap:fullscreen .map-stage,
-.antene .mapwrap.map-pseudo .map-stage { min-height: 0; }
+.antene .mapwrap.map-pseudo .map-stage { min-height: 0; border: 0; border-radius: 0; }
+.antene .map-fs { display: grid; place-items: center; width: 30px; height: 30px; padding: 0; border: 0; border-radius: 2px; background: #fff; color: #1b2733; cursor: pointer; }
+.antene .map-fs:hover { background: #f4f4f4; }
+.antene .map-fs:focus-visible { outline: 2px solid #2166c0; outline-offset: -2px; }
 .antene .map-legend .map-x,
 .antene .gw-legend .map-x { top: 4px; right: 4px; }
 .antene .map-legend,
@@ -27,10 +31,10 @@
 .antene .map-dot { width: 11px; height: 11px; border-radius: 50%; border: 1.5px solid #fff; box-shadow: 0 0 0 1px rgb(0 0 0 / 0.18); }
 .antene .map-empty { position: absolute; inset: 0; z-index: 650; display: grid; place-content: center; gap: 6px; text-align: center; padding: 20px; background: color-mix(in oklab, var(--surface) 82%, transparent); color: var(--muted); }
 .antene .map-empty strong { color: var(--text); font-size: 15px; }
-.antene .map-side { position: absolute; right: 10px; top: 10px; z-index: 720; width: min(380px, calc(100% - 20px)); max-height: calc(100% - 36px); overflow: auto; display: flex; flex-direction: column; gap: 8px; pointer-events: none; overscroll-behavior: contain; }
+.antene .map-side { position: absolute; right: 10px; top: 10px; z-index: 720; width: min(380px, calc(100% - 20px)); max-height: calc(100% - 36px); overflow: visible; display: flex; flex-direction: column; gap: 8px; pointer-events: none; }
 .antene .map-side > * { pointer-events: auto; }
 .antene .map-side .map-popup,
-.antene .map-side .gw-panel { position: static; width: auto; max-height: none; bottom: auto; top: auto; right: auto; overflow: visible; flex: none; }
+.antene .map-side .gw-panel { position: static; width: auto; max-height: none; bottom: auto; top: auto; right: auto; }
 .antene .map-fold { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .antene .map-fold-t { display: grid; min-width: 0; }
 .antene .map-fold-t .cell-main,
@@ -58,7 +62,7 @@
     transform: none !important; visibility: visible !important; z-index: 2100; padding: 12px 14px; border-radius: 14px; overscroll-behavior: contain;
   }
   .antene .map-stage .gw-panel { max-height: 68dvh; }
-  .antene .map-stage .map-side .gw-panel { position: static; left: auto; right: auto; bottom: auto; top: auto; width: auto; max-height: none; overflow: visible; transform: none; }
+  .antene .map-stage .map-side .gw-panel { position: static; left: auto; right: auto; bottom: auto; top: auto; width: auto; max-height: none; overflow: hidden; transform: none; }
   .antene .map-popup .map-x,
 .antene .map-stage .gw-panel .map-x { width: 40px; height: 40px; right: 2px; top: 0; font-size: 26px; }
   .antene .map-popup .cell-main { white-space: normal; overflow-wrap: anywhere; }
@@ -111,9 +115,14 @@
 .antene .map-min:hover { color: var(--text); background: var(--surface-2); }
 .antene .map-icon-btn { align-self: flex-end; flex: none; width: 46px; height: 46px; display: grid; place-items: center; border: 1px solid var(--border-strong); border-radius: 50%; background: var(--surface); color: var(--accent-strong); box-shadow: var(--shadow); cursor: pointer; }
 .antene .map-icon-btn:hover { background: var(--accent-soft); }
-.antene .map-side { flex-flow: row wrap; justify-content: flex-end; align-content: flex-start; }
-.antene .map-side > * { flex: 1 1 100%; min-width: 0; max-width: 100%; }
-.antene .map-side > .map-icon-btn { flex: none; }
+/* coloană: cardurile se strâng când nu mai e loc, iar în fiecare card doar conținutul (.map-card-body) se derulează; antetul cardului și pictogramele de deasupra rămân pe loc */
+.antene .map-side { flex-flow: column nowrap; align-items: stretch; justify-content: flex-start; }
+.antene .map-side > * { flex: 0 1 auto; min-width: 0; min-height: 0; max-width: 100%; }
+.antene .map-side > .map-icon-btn { flex: none; align-self: flex-end; }
+.antene .map-side > .gw-legend { flex: none; }
+.antene .map-side > .gw-panel { display: flex; flex-direction: column; overflow: hidden; min-height: 52px; }
+.antene .map-side > .gw-panel > .map-fold-row { flex: none; }
+.antene .map-card-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
 .antene .map-card-bar .map-fold-row { margin: 0; }
 .antene .map-side .gw-legend { position: static; right: auto; top: auto; max-width: none; z-index: auto; order: -1; }
 .antene .map-side .map-popup + .map-popup { margin-top: 0; }
@@ -180,7 +189,7 @@
   .antene .map-stage { min-height: 0; }
   .antene .map-stage .map-side {
     position: absolute; left: 6px; right: 6px; top: auto; bottom: 6px; width: auto; max-height: 62%; z-index: 720;
-    transform: none; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch;
+    transform: none; justify-content: flex-end;
   }
   .antene .map-stage .gw-legend { max-width: calc(100% - 64px); }
   .antene .antene-list { margin-top: 10px; }
@@ -202,5 +211,3 @@
 .antene .gw-mcard .btn { justify-self: start; background: #fff; color: #1b2733; }
 .antene .gw-mclose { position: absolute; right: 4px; top: 2px; width: 28px; height: 28px; border: 0; background: transparent; color: #5b6673; font-size: 20px; line-height: 1; cursor: pointer; }
 
-/* un card deschis trebuie să se poată derula cu degetul: zona cardurilor primește atingerile (fără card deschis rămâne „transparentă” pentru hartă) */
-.antene .map-stage .map-side:has(> .gw-panel:not(.map-card-bar), > .map-popup:not(.map-card-bar)) { pointer-events: auto; touch-action: pan-y; }

@@ -3,7 +3,8 @@
 import "leaflet/dist/leaflet.css";
 import L from "leaflet";
 import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import "../integration/integration.css";
 import type { GwQuery } from "@/lib/gw-filter";
 import "./antene.css";
@@ -26,11 +27,26 @@ const alignMap = (box: HTMLElement | null) => {
   if (window.matchMedia("(max-width: 640px)").matches) showMap(box);
 };
 
+const FsIcon = ({ full }: { full: boolean }) => (
+  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    {full ? <path d="M9 3v6H3M15 3v6h6M9 21v-6H3M15 21v-6h6" /> : <path d="M3 9V3h6M21 9V3h-6M3 15v6h6M21 15v6h-6" />}
+  </svg>
+);
+
 export default function AntenneMap() {
   const router = useRouter();
   const boxRef = useRef<HTMLDivElement>(null);
+  const wrapRef = useRef<HTMLDivElement>(null);
   const [map, setMap] = useState<L.Map | null>(null);
   const [sideEl, setSideEl] = useState<HTMLDivElement | null>(null);
+  /** ecran complet: harta singură pe tot ecranul; butonul de sub „+ / −” îl pornește și îl oprește (și tasta Esc) */
+  const [full, setFull] = useState(false);
+  const [fsEl, setFsEl] = useState<HTMLElement | null>(null);
+  const toggleFull = useCallback(() => {
+    if (full) { setFull(false); return; }
+    setFull(true);
+    try { Promise.resolve(wrapRef.current?.requestFullscreen?.()).catch(() => undefined); } catch { /* fără ecran complet al browserului: rămâne acoperirea paginii */ }
+  }, [full]);
   // pe telefon legenda pornește închisă (altfel acoperă jumătate din hartă); pe calculator e deschisă
   const [legend, setLegend] = useState(() => !window.matchMedia("(max-width: 640px)").matches);
   /** antena aleasă (click pe hartă sau pe un rând din tabel) și cererea de alegere din tabel */
@@ -47,16 +63,44 @@ export default function AntenneMap() {
     const m = L.map(box, { center: [45.905, 28.2], zoom: 12, minZoom: 5, maxZoom: 19, zoomControl: true, preferCanvas: true, worldCopyJump: false });
     L.tileLayer(TILE, { maxZoom: 19, attribution: '© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a>' }).addTo(m);
     setMap(m);
+    const ctl = new L.Control({ position: "topleft" });
+    ctl.onAdd = () => {
+      const d = L.DomUtil.create("div", "leaflet-bar leaflet-control");
+      L.DomEvent.disableClickPropagation(d);
+      L.DomEvent.disableScrollPropagation(d);
+      setFsEl(d);
+      return d;
+    };
+    ctl.addTo(m);
     const t0 = setTimeout(() => alignMap(box), 300);
     const ro = new ResizeObserver(() => m.invalidateSize());
     ro.observe(box);
-    return () => { clearTimeout(t0); ro.disconnect(); m.remove(); setMap(null); };
+    return () => { clearTimeout(t0); ro.disconnect(); m.remove(); setMap(null); setFsEl(null); };
   }, []);
+
+  // ieșirea din ecranul complet a browserului (Esc, gest) închide și modul nostru
+  useEffect(() => {
+    const onChange = () => { if (!document.fullscreenElement) setFull(false); };
+    document.addEventListener("fullscreenchange", onChange);
+    return () => document.removeEventListener("fullscreenchange", onChange);
+  }, []);
+  useEffect(() => {
+    if (!full) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setFull(false); };
+    window.addEventListener("keydown", onKey);
+    const html = document.documentElement, prev = html.style.overflow;
+    html.style.overflow = "hidden"; // pagina de dedesubt nu se mai mișcă
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      html.style.overflow = prev;
+      if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
+    };
+  }, [full]);
 
   return (
     <div className="integ antene">
       {/* înălțimea se pune pe cadru: cadrul hărții (flex: 1) o umple; pe telefon harta are cel puțin 60 % din ecran */}
-      <div className="mapwrap" style={{ height: "calc(100dvh - 200px)", minHeight: 520 }}>
+      <div ref={wrapRef} className={`mapwrap${full ? " map-pseudo" : ""}`} style={full ? undefined : { height: "calc(100dvh - 200px)", minHeight: 520 }}>
         <div className="map-stage">
           <div ref={boxRef} className="map-leaflet" role="application" aria-label="Harta antenelor" />
           <MeterDots map={map} selected={selected} query={query} onOpen={(name) => router.push(`/contoare?q=${encodeURIComponent(name)}`)} />
@@ -79,6 +123,10 @@ export default function AntenneMap() {
             onSelect={(id) => { setSelected(id); if (id) alignMap(boxRef.current); }}
           />
           <div ref={setSideEl} className="map-side" />
+          {fsEl && createPortal(
+            <button type="button" className="map-fs" onClick={toggleFull} aria-label={full ? "Ieși din ecranul complet" : "Harta pe tot ecranul"} title={full ? "Ieși din ecranul complet (Esc)" : "Harta pe tot ecranul"}><FsIcon full={full} /></button>,
+            fsEl,
+          )}
         </div>
       </div>
       <AntenneTable

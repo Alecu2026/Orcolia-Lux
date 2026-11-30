@@ -5,6 +5,7 @@ import { mapLinks, type ScadaInfo } from "@/lib/scada-meters";
 import { useLocale, useT } from "@/lib/i18n/context";
 import { dateTag } from "@/lib/i18n/t";
 import { Item, Section } from "./MeterBits";
+import PhotoLightbox from "./PhotoLightbox";
 
 const link = "font-medium text-brand underline-offset-2 hover:underline";
 
@@ -15,11 +16,12 @@ const link = "font-medium text-brand underline-offset-2 hover:underline";
 export default function MeterScadaSection({ scada }: { scada: ScadaInfo | null | undefined }) {
   const t = useT();
   const tag = dateTag(useLocale());
-  const [big, setBig] = useState(false);
+  const [big, setBig] = useState(false); // poza deschisă într-o fereastră separată, cu mărire
   if (!scada) return null;
   const when = (ms: number | null) => (ms && ms > 0 ? new Date(ms).toLocaleString(tag, { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }) : null);
   const links = scada.la !== null && scada.lo !== null ? mapLinks(scada.la, scada.lo) : null;
   const photo = `/api/contoare/scada/photo?key=${encodeURIComponent(scada.key)}${scada.photoAt ? `&v=${scada.photoAt}` : ""}`;
+  const caption = scada.photoAt ? t("Poza din {date}", { date: when(scada.photoAt) ?? "" }) : t("Poza contorului");
   return (
     <Section title={t("Locație, antenă și poză (SCADA)")}>
       <Item label={t("Locație")} value={scada.la !== null && scada.lo !== null ? <span className="font-mono">{scada.la.toFixed(6)}, {scada.lo.toFixed(6)}</span> : null} />
@@ -42,15 +44,16 @@ export default function MeterScadaSection({ scada }: { scada: ScadaInfo | null |
       <Item label={t("Ultima transmisie (la preluarea din SCADA)")} value={when(scada.gw?.at ?? null) ?? when(scada.lastActivity)} />
       <div className="px-3 py-2">
         {scada.hasPhoto ? (
-          <button type="button" onClick={() => setBig((v) => !v)} className="block w-full cursor-zoom-in text-left" aria-expanded={big} title={t("Mărește / micșorează poza")}>
+          <button type="button" onClick={() => setBig(true)} className="block w-full cursor-zoom-in text-left" aria-haspopup="dialog" title={t("Deschide poza mărită")}>
             {/* eslint-disable-next-line @next/next/no-img-element -- poza e servită autentificat de aplicație, deja micșorată */}
-            <img src={photo} alt={t("Poza contorului")} loading="lazy" className={`rounded-lg border border-[var(--color-line)] object-cover ${big ? "w-full" : "h-40 w-full sm:w-64"}`} />
-            <span className="mt-1 block text-[11px] text-ink-soft">{scada.photoAt ? t("Poza din {date}", { date: when(scada.photoAt) ?? "" }) : t("Poza contorului")}</span>
+            <img src={photo} alt={t("Poza contorului")} loading="lazy" className="h-40 w-full rounded-lg border border-[var(--color-line)] object-cover sm:w-64" />
+            <span className="mt-1 block text-[11px] text-ink-soft">{caption}</span>
           </button>
         ) : (
           <p className="text-[12px] text-ink-soft">{t("Poza contorului nu a fost adusă încă din SCADA.")}</p>
         )}
       </div>
+      {big && <PhotoLightbox src={photo} alt={t("Poza contorului")} caption={caption} onClose={() => setBig(false)} />}
     </Section>
   );
 }

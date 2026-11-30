@@ -37,7 +37,7 @@ export default function MapCard({ mode, setMode, icon, label, title, sub, tag = 
         </button>
         <button type="button" className="map-min" aria-label={`Doar pictogramă: ${label}`} title="Doar pictogramă (ocupă cel mai puțin loc)" onClick={() => setMode("icon")}><Shrink /></button>
       </div>
-      {mode === "open" ? children : null}
+      {mode === "open" ? <div className="map-card-body">{children}</div> : null}
     </Tag>
   );
 }

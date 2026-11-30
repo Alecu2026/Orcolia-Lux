@@ -53,38 +53,40 @@ export default function MeterDots({ map, selected, query, onOpen }: { map: L.Map
     if (!map || !cv || !d) return;
     const p = d.p, size = map.getSize(), dpr = window.devicePixelRatio || 1;
     if (cv.width !== Math.round(size.x * dpr) || cv.height !== Math.round(size.y * dpr)) {
-      cv.width = Math.round(size.x * dpr); cv.height = Math.round(size.y * dpr); cv.style.width = `${size.x}px`; cv.style.height = `${size.y}px`;
+      cv.width = Math.round(size.x * dpr); cv.height = Math.round(size.y * dpr); cv.style.width = `${cv.width / dpr}px`; cv.style.height = `${cv.height / dpr}px`; // exact pe pixelii ecranului, fără reeșantionare
     }
     const ctx = cv.getContext("2d");
     if (!ctx) return;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, size.x, size.y);
+    // se desenează în pixeli ai ecranului (nu în pixeli CSS): pe ecrane cu scalare (125 %, telefoane) coordonatele fracționare ar încețoșa cifrele și marginile
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, cv.width, cv.height);
     const z = map.getZoom();
     let cl = cache.current.find((c) => c.zoom === z)?.cl;
     if (!cl) { cl = buildClusters(p.la, p.lo, shown, z, z >= NO_CLUSTER_ZOOM ? 0 : CELL); cache.current = [{ zoom: z, cl }, ...cache.current].slice(0, 4); }
     const c0 = map.project(map.getCenter(), z), ox = c0.x - size.x / 2, oy = c0.y - size.y / 2;
     const dot = dotFor(z);
-    const snap = (v: number) => Math.round(v * dpr) / dpr; // pe pixel întreg: cifre și margini clare
-    ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.font = "700 12px system-ui, -apple-system, 'Segoe UI', sans-serif";
-    ctx.lineWidth = 2; ctx.strokeStyle = "#ffffff";
+    const snap = (v: number) => Math.round(v * dpr); // pixel întreg al ecranului
+    const lw = Math.max(1, Math.round(2 * dpr));
+    ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.font = `700 ${Math.round(13 * dpr)}px system-ui, -apple-system, 'Segoe UI', sans-serif`;
+    ctx.lineWidth = lw; ctx.strokeStyle = "#ffffff";
     let ring: [number, number] | null = null;
     for (let c = 0; c < cl.n; c++) {
       const sx = snap(cl.x[c] - ox), sy = snap(cl.y[c] - oy);
-      if (sx < -30 || sx > size.x + 30 || sy < -30 || sy > size.y + 30) continue;
+      if (sx < -30 * dpr || sx > cv.width + 30 * dpr || sy < -30 * dpr || sy > cv.height + 30 * dpr) continue;
       const n = cl.cnt[c];
       ctx.beginPath();
       if (n === 1) {
         const i = cl.rep[c];
-        ctx.arc(sx, sy, dot, 0, 6.2832); ctx.fillStyle = ACT_COLORS[bandOfLast(p.a[i], d.now)]; ctx.fill(); ctx.stroke();
+        ctx.arc(sx, sy, dot * dpr, 0, 6.2832); ctx.fillStyle = ACT_COLORS[bandOfLast(p.a[i], d.now)]; ctx.fill(); ctx.stroke();
         if (pk !== null && p.n[i] === pk) ring = [sx, sy];
       } else {
-        ctx.arc(sx, sy, radiusFor(n), 0, 6.2832); ctx.fillStyle = ACCENT; ctx.fill(); ctx.stroke(); ctx.fillStyle = "#ffffff"; ctx.fillText(compact(n), sx, sy + 0.5);
+        ctx.arc(sx, sy, radiusFor(n) * dpr, 0, 6.2832); ctx.fillStyle = ACCENT; ctx.fill(); ctx.stroke(); ctx.fillStyle = "#ffffff"; ctx.fillText(compact(n), sx, sy + Math.round(dpr * 0.5));
       }
     }
     if (ring) {
-      ctx.beginPath(); ctx.arc(ring[0], ring[1], dot + 5, 0, 6.2832);
-      ctx.lineWidth = 4.5; ctx.strokeStyle = "#ffffff"; ctx.stroke();
-      ctx.lineWidth = 2.5; ctx.strokeStyle = ACCENT; ctx.stroke();
+      ctx.beginPath(); ctx.arc(ring[0], ring[1], (dot + 5) * dpr, 0, 6.2832);
+      ctx.lineWidth = Math.round(4.5 * dpr); ctx.strokeStyle = "#ffffff"; ctx.stroke();
+      ctx.lineWidth = Math.round(2.5 * dpr); ctx.strokeStyle = ACCENT; ctx.stroke();
     }
   }, [map]);
   const schedule = useCallback(() => { if (!raf.current) raf.current = requestAnimationFrame(draw); }, [draw]);
