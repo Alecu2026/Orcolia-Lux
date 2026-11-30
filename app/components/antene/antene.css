@@ -176,7 +176,7 @@
 /* ───────── telefon: harta pe tot ecranul, cardurile NU mai sunt fixe (se băteau cu bara de jos și cu butonul „+”): stau în josul hărții, în interiorul ei ───────── */
 @media (max-width: 640px) {
   /* antet (~70 px) + bara de jos (~64 px + zona de siguranță) + marginile: harta încape întreagă între ele, deci cardul din josul ei nu rămâne sub bara de navigare */
-  .antene .mapwrap { height: calc(100dvh - 165px - env(safe-area-inset-bottom)) !important; min-height: 320px !important; scroll-margin-top: 8px; }
+  .antene .mapwrap { height: calc(100dvh - 170px - var(--imp-h, 0px) - max(0px, env(safe-area-inset-top) - 12px) - env(safe-area-inset-bottom)) !important; min-height: 320px !important; scroll-margin-top: calc(var(--imp-h, 0px) + max(12px, env(safe-area-inset-top)) + 61px); /* sub antetul fix */ }
   .antene .map-stage { min-height: 0; }
   .antene .map-stage .map-side {
     position: absolute; left: 6px; right: 6px; top: auto; bottom: 6px; width: auto; max-height: 62%; z-index: 720;
@@ -185,3 +185,11 @@
   .antene .map-stage .gw-legend { max-width: calc(100% - 64px); }
   .antene .antene-list { margin-top: 10px; }
 }
+
+.antene .gw-meters { position: absolute; left: 0; top: 0; z-index: 450; pointer-events: none; }
+.antene .gw-meters.gw-heard { z-index: 457; }
+.antene .gw-count { position: absolute; left: 10px; bottom: 26px; z-index: 470; padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; background: rgba(255,255,255,.94); color: #1b2733; box-shadow: 0 1px 4px rgba(0,0,0,.3); pointer-events: none; }
+.antene .gw-mcard { position: absolute; left: 56px; top: 10px; z-index: 730; display: grid; gap: 6px; min-width: 170px; max-width: calc(100% - 130px); padding: 10px 34px 10px 12px; border-radius: 10px; font-size: 13px; background: #fff; color: #1b2733; box-shadow: 0 3px 14px rgba(0,0,0,.35); }
+.antene .gw-mcard b { font-size: 14px; }
+.antene .gw-mcard .btn { justify-self: start; background: #fff; color: #1b2733; }
+.antene .gw-mclose { position: absolute; right: 4px; top: 2px; width: 28px; height: 28px; border: 0; background: transparent; color: #5b6673; font-size: 20px; line-height: 1; cursor: pointer; }

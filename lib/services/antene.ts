@@ -46,6 +46,34 @@ export async function antenneSummary(): Promise<GwSummary> {
   return v;
 }
 
+export type AntenneMeters = {
+  /** antenele care apar la contoare (indicele din `g`) */
+  gw: { id: string; name: string }[];
+  /** coloane paralele, un contor pe poziție: poziție (la ~1 m), numărul contorului, indicele antenei care l-a auzit (-1 = niciuna) și semnalul (0 = necunoscut), distanța până la ea în km (-1 = necunoscută) și ora ultimului mesaj (ms, 0 = necunoscută), pentru filtrul hărții */
+  la: number[]; lo: number[]; n: string[]; g: number[]; rs: number[]; km: number[]; t: number[];
+};
+let ptsCache: { at: number; v: AntenneMeters } | null = null;
+/** Toate contoarele cu poziție din SCADA (≈8 000), pentru punctele și grupurile de pe hartă. Se reține 5 minute. */
+export async function antenneMeters(): Promise<AntenneMeters> {
+  const now = Date.now();
+  if (ptsCache && now - ptsCache.at < 300_000) return ptsCache.v;
+  const docs = await (await col<Document>(SCADA_COLLECTION)).find({ la: { $type: "number" } }, { projection: { la: 1, lo: 1, name: 1, gw: 1, km: 1 } }).limit(60_000).toArray();
+  const v: AntenneMeters = { gw: [], la: [], lo: [], n: [], g: [], rs: [], km: [], t: [] };
+  const at = new Map<string, number>();
+  for (const d of docs) {
+    const pos = validPos(d.la, d.lo);
+    if (!pos) continue;
+    let gi = -1;
+    const gid = typeof d.gw?.id === "string" && d.gw.id ? d.gw.id : null;
+    if (gid) { gi = at.get(gid) ?? -1; if (gi < 0) { gi = v.gw.length; at.set(gid, gi); v.gw.push({ id: gid, name: String(d.gw.name || gid) }); } }
+    v.la.push(Math.round(pos[0] * 1e5) / 1e5); v.lo.push(Math.round(pos[1] * 1e5) / 1e5);
+    v.n.push(String(d.name ?? d._id).replace(/^s(?=d)/i, "")); v.g.push(gi); v.rs.push(typeof d.gw?.rssi === "number" ? Math.round(d.gw.rssi) : 0);
+    v.km.push(typeof d.km === "number" ? d.km : -1); v.t.push(Number(d.gw?.at) || 0);
+  }
+  ptsCache = { at: now, v };
+  return v;
+}
+
 const matchCache = new Map<string, { at: number; v: Record<string, number> }>();
 /** Câte contoare din filtru (rază + perioadă) are fiecare antenă; antenele fără niciun contor în filtru lipsesc. */
 export async function antenneMatches(q: GwQuery): Promise<Record<string, number>> {

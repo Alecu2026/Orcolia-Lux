@@ -7,7 +7,7 @@ import { mercX as worldX, mercY as worldY, worldSize } from "@/lib/geo";
 import MapCard, { IcoTower, type CardMode } from "./MapCard";
 import GwFilterBar, { IcoFunnel, useGwFilter } from "./GwFilterBar";
 import { gwGet } from "./gw-fetch";
-import { passes, queryString } from "@/lib/gw-filter";
+import { passes, queryString, type GwQuery } from "@/lib/gw-filter";
 import type { DevGateway, GwDetail, GwDevice, GwRow, GwState, GwSummary } from "@/lib/services/gateways";
 
 /**
@@ -79,9 +79,11 @@ type Props = {
   pick?: { id: string; n: number } | null;
   /** s-a ales / s-a închis o antenă (click pe hartă sau din tabel) */
   onSelect?: (id: string | null) => void;
+  /** filtrul pornit al hărții (null = oprit); trebuie să fie o funcție stabilă */
+  onQuery?: (q: GwQuery | null) => void;
 };
 
-export default function GatewayLayer({ map, enabled, meterId, meterName, meterLa, meterLo, onOpen, onPickGateway, legend, onCloseLegend, sideEl, basic = false, api = "/api/integration/gateways", scada = false, pick = null, onSelect }: Props) {
+export default function GatewayLayer({ map, enabled, meterId, meterName, meterLa, meterLo, onOpen, onPickGateway, legend, onCloseLegend, sideEl, basic = false, api = "/api/integration/gateways", scada = false, pick = null, onSelect, onQuery }: Props) {
   const [sum, setSum] = useState<GwSummary | null>(null);
   const [sel, setSel] = useState<string | null>(null);
   const [det, setDet] = useState<GwDetail | null>(null);
@@ -105,6 +107,8 @@ export default function GatewayLayer({ map, enabled, meterId, meterName, meterLa
   useEffect(() => { onSel.current?.(sel); }, [sel]);
   /** filtrul antenelor (rază + perioadă): card pe hartă; pe telefon pornește ca pictogramă */
   const gf = useGwFilter();
+  /* pagina află filtrul pornit (null = oprit), ca punctele contoarelor să arate aceleași contoare ca liniile */
+  useEffect(() => { onQuery?.(gf.on ? gf.q : null); }, [onQuery, gf.on, gf.q]);
   const [filterMode, setFilterMode] = useState<CardMode>(() => (typeof window === "undefined" || !window.matchMedia("(max-width: 640px)").matches ? "bar" : "icon"));
   /** câte contoare din filtru are fiecare antenă (doar când filtrul e pornit) */
   const [counts, setCounts] = useState<{ key: string; v: Record<string, number> } | null>(null);

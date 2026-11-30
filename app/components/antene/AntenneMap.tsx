@@ -5,9 +5,11 @@ import L from "leaflet";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import "../integration/integration.css";
+import type { GwQuery } from "@/lib/gw-filter";
 import "./antene.css";
 import AntenneTable from "./AntenneTable";
 import GatewayLayer from "./GatewayLayer";
+import MeterDots from "./MeterDots";
 
 /**
  * HARTA DE TEST a antenelor (aceeași ca în moldovagaz): antenele ca romburi colorate după activitate (verde < 1 h, galben < 24 h, roșu mai vechi), iar la click pe o antenă se trag linii
@@ -27,6 +29,9 @@ export default function AntenneMap() {
   /** antena aleasă (click pe hartă sau pe un rând din tabel) și cererea de alegere din tabel */
   const [selected, setSelected] = useState<string | null>(null);
   const [pick, setPick] = useState<{ id: string; n: number } | null>(null);
+
+  /** filtrul pornit al hărții (rază / perioadă), pentru punctele contoarelor */
+  const [query, setQuery] = useState<GwQuery | null>(null);
 
   /** pe telefon harta se aduce sub antet (restul paginii rămâne deasupra), ca să încapă întreagă între antet și bara de jos, inclusiv cardul din josul ei */
   const alignMap = () => {
@@ -52,6 +57,7 @@ export default function AntenneMap() {
       <div className="mapwrap" style={{ height: "calc(100dvh - 200px)", minHeight: 520 }}>
         <div className="map-stage">
           <div ref={boxRef} className="map-leaflet" role="application" aria-label="Harta antenelor" />
+          <MeterDots map={map} selected={selected} query={query} onOpen={(name) => router.push(`/contoare?q=${encodeURIComponent(name)}`)} />
           <GatewayLayer
             map={map}
             enabled
@@ -67,6 +73,7 @@ export default function AntenneMap() {
             api="/api/antene"
             scada
             pick={pick}
+            onQuery={setQuery}
             onSelect={(id) => { setSelected(id); if (id) alignMap(); }}
           />
           <div ref={setSideEl} className="map-side" />
