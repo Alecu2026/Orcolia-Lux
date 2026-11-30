@@ -14,18 +14,20 @@ const TTL_MS = 4000;
 const cache = new Map<string, { at: number; v: SeenPage }>();
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-export async function seenPage(skip: number, limit: number, q = ""): Promise<SeenPage> {
+/** `onlyPending`: doar contoarele care nu sunt încă în CRM (volumul lor așteaptă un plătitor). */
+export async function seenPage(skip: number, limit: number, q = "", onlyPending = false): Promise<SeenPage> {
   const sk = Math.max(0, Math.min(5_000_000, Math.floor(skip) || 0));
   const lim = Math.max(1, Math.min(200, Math.floor(limit) || 100));
   const t = q.trim().slice(0, 60);
-  const key = `${sk}|${lim}|${t}`;
+  const key = `${sk}|${lim}|${t}|${onlyPending ? 1 : 0}`;
   const hit = cache.get(key);
   if (hit && Date.now() - hit.at < TTL_MS) return hit.v;
 
   const coll = await col<Document>(SEEN);
   const filter: Document = t ? { $or: [{ _id: new RegExp(esc(t), "i") }, { eui: new RegExp(esc(t), "i") }] } : {};
+  if (onlyPending) filter.pend = true;
   const [total, docs, classify] = await Promise.all([
-    t ? coll.countDocuments(filter) : coll.estimatedDocumentCount(),
+    t || onlyPending ? coll.countDocuments(filter) : coll.estimatedDocumentCount(),
     coll.find(filter, { projection: { n: 1, last: 1, vol: 1, name: 1 } }).sort({ last: -1 }).skip(sk).limit(lim).toArray(),
     lorawanMatcher(),
   ]);

@@ -10,7 +10,7 @@ export async function GET(req: Request) {
   if ("res" in guard) return guard.res;
   try {
     const q = new URL(req.url).searchParams;
-    if (q.has("skip")) return Response.json(await seenPage(Number(q.get("skip")), Number(q.get("limit")), q.get("q") ?? ""), { headers: { "Cache-Control": "private, no-store" } });
+    if (q.has("skip")) return Response.json(await seenPage(Number(q.get("skip")), Number(q.get("limit")), q.get("q") ?? "", q.get("pend") === "1"), { headers: { "Cache-Control": "private, no-store" } });
     return Response.json(await integrationDevices(), { headers: { "Cache-Control": "private, no-store" } });
   } catch (e) {
     console.error("[integration/devices] eșuat:", e);

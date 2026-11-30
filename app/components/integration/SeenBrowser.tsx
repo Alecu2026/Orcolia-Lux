@@ -40,7 +40,7 @@ async function getJson<T>(url: string): Promise<T | null> {
 
 const nf3 = new Intl.NumberFormat("ro-RO", { maximumFractionDigits: 3 });
 
-function SeenList({ q, onTotal }: { q: string; onTotal: (n: number) => void }) {
+function SeenList({ q, pend, onTotal }: { q: string; pend: boolean; onTotal: (n: number) => void }) {
   const t = useT();
   const pages = useRef(new Map<number, SeenRow[]>());
   const inflight = useRef(new Set<number>());
@@ -66,7 +66,7 @@ function SeenList({ q, onTotal }: { q: string; onTotal: (n: number) => void }) {
   const load = useCallback((p: number) => {
     if (pages.current.has(p) || inflight.current.has(p)) return;
     inflight.current.add(p);
-    void getJson<SeenPage>(`/api/integration/devices?skip=${p * PAGE}&limit=${PAGE}&q=${encodeURIComponent(q)}`).then((j) => {
+    void getJson<SeenPage>(`/api/integration/devices?skip=${p * PAGE}&limit=${PAGE}&q=${encodeURIComponent(q)}${pend ? "&pend=1" : ""}`).then((j) => {
       inflight.current.delete(p);
       if (!alive.current || !j) return;
       pages.current.set(p, j.rows);
@@ -75,7 +75,7 @@ function SeenList({ q, onTotal }: { q: string; onTotal: (n: number) => void }) {
       setTotal(j.total);
       onTotal(j.total);
     });
-  }, [q, onTotal]);
+  }, [q, pend, onTotal]);
 
   const count = Math.min(MAX_ROWS, total ?? PAGE);
   const first = Math.max(0, Math.floor(top / ROW_H) - 3);
@@ -109,7 +109,7 @@ function SeenList({ q, onTotal }: { q: string; onTotal: (n: number) => void }) {
       <div className="seen-head" role="row"><span>{t("Contor")}</span><span>{t("Plătitor")}</span><span className="seen-num">{t("Volum (m³)")}</span><span className="seen-num">{t("Mesaje")}</span><span>{t("Ultimul mesaj")}</span></div>
       <div ref={box} className="kept-vp" onScroll={(e) => setTop((e.currentTarget as HTMLDivElement).scrollTop)}>
         <div style={{ height: count * ROW_H, position: "relative" }}>{out}</div>
-        {total === 0 && <div className="cell-sub" style={{ position: "absolute", inset: 0, display: "grid", placeItems: "center" }}>{q ? t("Niciun contor pentru această căutare.") : t("Niciun contor nu a trimis încă date prin integrare.")}</div>}
+        {total === 0 && <div className="cell-sub" style={{ position: "absolute", inset: 0, display: "grid", placeItems: "center" }}>{pend ? t("Niciun contor în așteptare: toate cele care trimit sunt în CRM.") : q ? t("Niciun contor pentru această căutare.") : t("Niciun contor nu a trimis încă date prin integrare.")}</div>}
       </div>
     </div>
   );
@@ -119,6 +119,7 @@ export default function SeenBrowser() {
   const t = useT();
   const [qInput, setQInput] = useState("");
   const [q, setQ] = useState("");
+  const [pend, setPend] = useState(false);
   const [total, setTotal] = useState<number | null>(null);
   const [full, setFull] = useExpand();
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -132,14 +133,15 @@ export default function SeenBrowser() {
       <header className="card-h">
         <div>
           <h3>{t("De la care contoare vin datele")}</h3>
-          <p>{total === null ? t("se încarcă…") : q ? t("{n} contoare au trimis prin integrare (cu căutarea aleasă) · cele mai recente primele", { n: nf.format(total) }) : t("{n} contoare au trimis prin integrare · cele mai recente primele", { n: nf.format(total) })}</p>
+          <p>{total === null ? t("se încarcă…") : pend ? t("{n} contoare nu sunt încă în CRM · volumul lor așteaptă un plătitor", { n: nf.format(total) }) : q ? t("{n} contoare au trimis prin integrare (cu căutarea aleasă) · cele mai recente primele", { n: nf.format(total) }) : t("{n} contoare au trimis prin integrare · cele mai recente primele", { n: nf.format(total) })}</p>
         </div>
         <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+          <button type="button" className="btn" aria-pressed={pend} onClick={() => setPend((v) => !v)} title={t("Doar contoarele care nu sunt încă în CRM (volumul așteaptă un plătitor)")}>{t("Doar cele din afara CRM")}</button>
           <input className="input" type="search" placeholder={t("caută contor")} aria-label={t("Caută contor")} value={qInput} onChange={(e) => onQ(e.target.value)} style={{ height: 34, width: 240 }} />
           <ExpandButton open={full} onToggle={() => setFull(!full)} />
         </div>
       </header>
-      <SeenList key={q} q={q} onTotal={setTotal} />
+      <SeenList key={`${q}|${pend ? 1 : 0}`} q={q} pend={pend} onTotal={setTotal} />
     </Widget>
   );
 }

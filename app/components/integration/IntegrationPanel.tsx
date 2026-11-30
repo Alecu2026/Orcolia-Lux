@@ -10,6 +10,7 @@ import SeenBrowser from "./SeenBrowser";
 import ExpandButton, { useExpand } from "./Expand";
 import Board from "./Board";
 import Widget from "./Widget";
+import ChannelsWidget from "./ChannelsWidget";
 import "./integration.css";
 
 const nf = new Intl.NumberFormat("ro-RO");
@@ -138,7 +139,9 @@ export default function IntegrationPanel({ can }: { can: IntegrationCan }) {
     }
   };
 
-  const bars: Bar[] = (s?.perSecond.rx ?? Array(60).fill(0)).map((v, i) => ({ label: t("acum {n} s", { n: 59 - i }), axis: i % 10 === 0 ? `−${59 - i} s` : "", value: v, ghost: 0 }));
+  const barsOf = (series: number[] | undefined): Bar[] => (series ?? Array(60).fill(0)).map((v, i) => ({ label: t("acum {n} s", { n: 59 - i }), axis: i % 10 === 0 ? `−${59 - i} s` : "", value: v, ghost: 0 }));
+  const barsMqtt = barsOf(s?.perSecond.mqtt);
+  const barsHttp = barsOf(s?.perSecond.http);
   const lagBad = !!s && s.oldestAgeMs !== null && s.oldestAgeMs > 30_000;
   const evStatus = (st: string) => (st === "primit" ? "" : st === "citire salvată" || st.startsWith("plătitor atribuit") ? "ok" : st === "neschimbat" ? "" : "warn");
 
@@ -147,6 +150,8 @@ export default function IntegrationPanel({ can }: { can: IntegrationCan }) {
       <div className="page">
         <section className="stats" aria-label={t("Stare")} aria-live="polite">
           <div className="stat"><div className="k">{t("Primite / secundă")}</div><div className="v">{s ? nf.format(s.rateRx10) : "—"}</div><div className="s">{t("media ultimelor 10 s")}</div></div>
+          <div className="stat"><div className="k">MQTT / {t("secundă")}</div><div className="v">{s ? nf.format(s.rateMqtt10) : "—"}</div><div className="s">{t("media ultimelor 10 s")}</div></div>
+          <div className="stat"><div className="k">HTTP / {t("secundă")}</div><div className="v">{s ? nf.format(s.rateHttp10) : "—"}</div><div className="s">{t("media ultimelor 10 s")}</div></div>
           <div className="stat"><div className="k">{t("Salvate / secundă")}</div><div className="v">{s ? nf.format(s.rateOk10) : "—"}</div><div className="s">{t("media ultimelor 10 s")}</div></div>
           <div className={`stat ${s && s.depth > 1000 ? "alert" : ""}`}><div className="k">{t("În cutia de intrare")}</div><div className="v">{s ? nf.format(s.depth) : "—"}</div><div className="s">{s ? t("cel mai vechi: {a} · limita {b}", { a: age(s.oldestAgeMs), b: nf.format(s.maxInbox) }) : " "}</div></div>
           <div className="stat"><div className="k">{t("Ultimul pachet aplicat")}</div><div className="v">{s?.lastBatch ? `${nf.format(s.lastBatch.n)}` : "—"}</div><div className="s">{s?.lastBatch ? `${s.lastBatch.ms} ms · ${clock(s.lastBatch.at)}` : t("încă niciunul")}</div></div>
@@ -179,6 +184,8 @@ export default function IntegrationPanel({ can }: { can: IntegrationCan }) {
   -H "Content-Type: application/json" \\
   -d '[ { "name": "S09840657", "volume_m3": 31.259, "ts": 1795464061182 } ]'
 
+# ${t("rute separate pe canale (același token și același răspuns): /api/integration/mqtt (JSON-ul ChirpStack trimis de Node-RED) și /api/integration/http (integrarea HTTP a ChirpStack); /api/integration deduce canalul din format")}
+
 # ${t("se poate trimite orice (obiect, listă, text), cel mult 8 MB; corpul poate fi comprimat: Content-Encoding: gzip")}
 # ${t("formate: rândul listei LoRaWAN { name, volume_m3, ts } · documentul de contor { tb: { name }, tel: { Volume_m3_Total: { t, v } } } · uplink brut ChirpStack (Axioma W1: volumul se decodează din cadrul fPort 100; alte cadre doar intră în evidența contorului)")}
 # ${t("contorul se identifică prin numărul din nume (fără „S”) sau prin devEUI (învățat din mesajele care au și nume)")}
@@ -188,8 +195,11 @@ export default function IntegrationPanel({ can }: { can: IntegrationCan }) {
             ) },
             { id: "rate", title: t("Ritm: mesaje pe secundă"), node: (
               <Widget key="rate" id="rate" defaultH={0} minH={160} ariaLabel={t("Ritm")}>
-                <header className="card-h"><div><h3>{t("Mesaje primite pe secundă")}</h3><p>{t("ultimele 60 de secunde (de la acest proces)")}</p></div></header>
-                <ColumnChart unit={t("mesaje")} bars={bars} ariaLabel={t("Mesaje primite pe secundă în ultimul minut")} height={140} labelWidth={44} />
+                <header className="card-h"><div><h3>{t("Mesaje primite pe secundă")}</h3><p>{t("ultimele 60 de secunde (de la acest proces), separat pe canale")}</p></div></header>
+                <h4 style={{ margin: "4px 0 2px", fontSize: 13 }}>MQTT <span className="cell-sub">· /api/integration/mqtt · {s ? t("{n} mesaje de la pornire", { n: nf.format(s.totals.rxMqtt) }) : ""}</span></h4>
+                <ColumnChart unit={t("mesaje")} bars={barsMqtt} ariaLabel={t("Mesaje primite prin MQTT pe secundă în ultimul minut")} height={120} labelWidth={44} />
+                <h4 style={{ margin: "10px 0 2px", fontSize: 13 }}>HTTP <span className="cell-sub">· /api/integration/http · {s ? t("{n} mesaje de la pornire", { n: nf.format(s.totals.rxHttp) }) : ""}</span></h4>
+                <ColumnChart unit={t("mesaje")} bars={barsHttp} ariaLabel={t("Mesaje primite prin HTTP pe secundă în ultimul minut")} height={120} labelWidth={44} />
                 <p className="cell-sub" style={{ margin: "6px 0 0", whiteSpace: "normal" }}>
                   {s
                     ? t("De la pornirea procesului: {rx} primite · {kept} păstrate pentru procesare ulterioară · {proc} aplicate ({saved} citiri salvate, {same} fără schimbări, {novol} fără volum, {skip} nescrise: citire de teren / altă lună / mesaj mai vechi) · {busy} refuzate din cauza cutiei pline", {
@@ -200,6 +210,7 @@ export default function IntegrationPanel({ can }: { can: IntegrationCan }) {
                 </p>
               </Widget>
             ) },
+            { id: "channels", title: t("Comparație canale"), node: <ChannelsWidget key="channels" /> },
             { id: "check", title: t("Verifică un mesaj"), node: (
               <Widget key="check" id="check" defaultH={0} minH={200} ariaLabel={t("Verifică un mesaj")}>
                 <header className="card-h"><div><h3>{t("Verifică un mesaj")}</h3><p>{t("îl validează și arată ce s-ar întâmpla cu citirea; nu îl salvează")}</p></div></header>

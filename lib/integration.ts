@@ -37,6 +37,8 @@ export type IntegrationMsg = {
   gws?: GwHit[];
   /** contorul de impulsuri al uplink-ului (1 impuls = 10 L); fără calibrare nu devine volum */
   pulse?: { t: number; v: number } | null;
+  /** canalul pe care a venit uplink-ul, după format: „mqtt” (JSON-ul din ChirpStack prin MQTT: devEUI hex, `object`) sau „http” (integrarea HTTP a ChirpStack: devEUI și gatewayID în base64, `objectJSON`) */
+  via?: "mqtt" | "http";
   /** contorul de cadre LoRaWAN al uplink-ului: un mesaj cu fCnt mai mic decât cel deja primit e vechi și nu are voie să dea valorile înapoi */
   fcnt?: number | null;
 };
