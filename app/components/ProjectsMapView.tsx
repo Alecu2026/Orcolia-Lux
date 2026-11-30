@@ -283,12 +283,13 @@ export default function ProjectsMapView({ pins, meters = false }: { pins: Projec
           clusterMaxZoom: 16,
           clusterRadius: 45,
         });
+        // cercul grupului e cât numărul din el (după câte cifre are), nu mai mare: pași la 10 / 100 / 1000 de puncte
         mp0.addLayer({
           id: "clusters",
           type: "circle",
           source: "projects",
           filter: ["has", "point_count"],
-          paint: { "circle-color": "#2563eb", "circle-radius": ["step", ["get", "point_count"], 22, 5, 30, 20, 38], "circle-stroke-width": 3, "circle-stroke-color": "#fff", "circle-opacity": 0.9 },
+          paint: { "circle-color": "#2563eb", "circle-radius": ["step", ["get", "point_count"], 13, 10, 15, 100, 19, 1000, 22], "circle-stroke-width": 2, "circle-stroke-color": "#fff", "circle-opacity": 0.9 },
         });
         mp0.addLayer({
           id: "cluster-count",
@@ -325,7 +326,7 @@ export default function ProjectsMapView({ pins, meters = false }: { pins: Projec
             type: "circle",
             source: "meters",
             filter: ["has", "point_count"],
-            paint: { "circle-color": BRAND.strong, "circle-radius": ["step", ["get", "point_count"], 16, 10, 22, 50, 28], "circle-stroke-width": 2, "circle-stroke-color": "#fff", "circle-opacity": 0.92 },
+            paint: { "circle-color": BRAND.strong, "circle-radius": ["step", ["get", "point_count"], 11, 10, 13, 100, 16, 1000, 19], "circle-stroke-width": 2, "circle-stroke-color": "#fff", "circle-opacity": 0.92 },
           });
           mp0.addLayer({
             id: "m-cluster-count",
