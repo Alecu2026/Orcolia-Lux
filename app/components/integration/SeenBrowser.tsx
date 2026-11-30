@@ -92,7 +92,7 @@ function SeenList({ q, onTotal }: { q: string; onTotal: (n: number) => void }) {
       row ? (
         <div key={row.id} className="seen-row" role="row" style={{ top: i * ROW_H, height: ROW_H }}>
           <span className="mono">{row.name || row.id}</span>
-          <span title={row.branch ?? ""}>{row.branch ?? "—"}</span>
+          {row.known ? <span title={row.branch ?? ""}>{row.branch ?? "—"}</span> : <span><span className="badge warn">{t("nu e în CRM încă")}</span></span>}
           <span className="mono seen-num">{row.vol === null ? "—" : nf3.format(row.vol)}</span>
           <span className="mono seen-num">{nf.format(row.n)}</span>
           <span className="mono">{when(row.last)}</span>

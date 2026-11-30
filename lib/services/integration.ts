@@ -18,7 +18,9 @@ import { applyLorawanFromIntegration, lorawanMatcher, type PlanOutcome } from ".
  *  3. Aplicarea e IDEMPOTENTĂ (aceeași citire nu se rescrie, un mesaj mai vechi decât cel aplicat nu dă indexul înapoi): dacă serverul cade între aplicare și ștergere,
  *     mesajele se aplică din nou la repornire fără efecte duble. Ce nu se poate aplica (eroare de date) merge în `integration_dead`, nu blochează restul.
  *     Eroare de bază de date ⇒ pauză cu întârziere crescătoare, mesajele rămân în cutie.
- *  4. Tot ce nu se poate aplica acum (alt format, contor necunoscut în CRM, uplink doar cu impulsuri) se PĂSTREAZĂ în `integration_raw`, cu motivul, și se poate relua.
+ *  4. Un contor care NU e (încă) în CRM — de ex. nu e în 1C — se primește și se prelucrează la fel, cu tot cu volum: ultimul volum se ține pe contor în `integration_seen` (`pend: true`), iar când contorul
+ *     primește plătitor în CRM (apare în 1C), volumul se aplică singur ca citire (`applyPending`, în fiecare minut). Nu se ignoră și nu se refuză nimic.
+ *  5. Tot ce nu se poate prelucra deloc (alt format, mesaj fără numele contorului, uplink doar cu impulsuri) se PĂSTREAZĂ în `integration_raw`, cu motivul, și se poate relua.
  */
 export const INBOX = process.env.INTEGRATION_INBOX_COLLECTION || "integration_inbox";
 export const DEAD = process.env.INTEGRATION_DEAD_COLLECTION || "integration_dead";
@@ -35,24 +37,27 @@ const BATCH = 1000;
 const IDLE_MS = 250;
 
 /** Motivele păstrării (aceleași texte în listă și în filtrul paginii). */
+/** mesaje păstrate înainte ca contoarele necunoscute să fie prelucrate direct; se mută singure la prelucrare */
 export const REASON_UNKNOWN = "contor necunoscut (numărul nu există în CRM printre contoarele active)";
 export const REASON_REMOVED = "contor scos din uz în CRM";
+/** mesaj fără numele contorului, cu un devEUI încă necunoscut: se reia când devEUI-ul e învățat dintr-un mesaj cu nume */
+export const REASON_NOID = "contor neidentificat (mesajul nu are numele contorului, iar devEUI-ul nu e cunoscut încă)";
 export const REASON_NOVOL = "uplink fără volum (doar impulsuri): CRM-ul nu are calibrarea contorului";
 /** motivele care se pot rezolva singure (apare contorul în CRM): doar acestea se reiau automat, în fiecare minut */
-const AUTO_RETRY = [REASON_UNKNOWN, REASON_REMOVED];
+const AUTO_RETRY = [REASON_UNKNOWN, REASON_REMOVED, REASON_NOID, REASON_NOVOL];
 
 type InboxDoc = { _id: ObjectId; id: string; at: number; m: IntegrationMsg };
 type Ev = { at: number; id: string; name: string; status: string };
 type Totals = { received: number; rejected: number; kept: number; processed: number; saved: number; unchanged: number; noVolume: number; skipped: number; dead: number; busy: number };
 type State = {
-  started: boolean; running: boolean; reprocessing: boolean; timer: ReturnType<typeof setTimeout> | null; failDelay: number; lastError: string | null;
+  started: boolean; running: boolean; reprocessing: boolean; sweeping: boolean; timer: ReturnType<typeof setTimeout> | null; failDelay: number; lastError: string | null;
   t: Totals; sec: Map<number, { rx: number; ok: number }>; events: Ev[]; lastBatch: { n: number; ms: number; at: number } | null; batchMs: number[];
   depth: { at: number; n: number }; indexed: boolean;
 };
 const g = globalThis as unknown as { __integ?: State };
 function st(): State {
   return (g.__integ ??= {
-    started: false, running: false, reprocessing: false, timer: null, failDelay: 0, lastError: null,
+    started: false, running: false, reprocessing: false, sweeping: false, timer: null, failDelay: 0, lastError: null,
     t: { received: 0, rejected: 0, kept: 0, processed: 0, saved: 0, unchanged: 0, noVolume: 0, skipped: 0, dead: 0, busy: 0 },
     sec: new Map(), events: [], lastBatch: null, batchMs: [], depth: { at: 0, n: 0 }, indexed: false,
   });
@@ -115,7 +120,11 @@ async function resolver(): Promise<Resolver> {
 /** Numărul de contor al unui mesaj: din nume (fără „S”), altfel după devEUI. null = fără identificare. */
 const numberOf = (msg: IntegrationMsg, r: Resolver): string | null => msg.nameKey ?? (msg.eui ? r.byEui(msg.eui) : null);
 
-export type AcceptResult = { received: number; accepted: number; kept: number; reasons?: string[] };
+/**
+ * Răspunsul primirii: `accepted` = mesaje primite ȘI SALVATE (toate cele din cerere: expeditorul poate trece la următorul), `applied` = câte merg acum la aplicare pe contoare (contor cunoscut),
+ * `kept` = câte au rămas păstrate pentru procesare ulterioară (contor necunoscut, alt format…; se reiau singure). Un mesaj păstrat NU e refuzat: e salvat, deci `accepted` îl cuprinde.
+ */
+export type AcceptResult = { received: number; accepted: number; applied: number; kept: number; reasons?: string[] };
 export class BusyError extends Error {
   constructor(public retryAfter: number) { super("cutia de intrare e plină"); }
 }
@@ -145,8 +154,9 @@ function keptDoc(raw: unknown, reason: string, at: number): Kept {
 }
 
 /**
- * Clasifică mesajele: ce merge în cutia de intrare (contor cunoscut), ce se păstrează (cu motivul). Un uplink doar cu impulsuri al unui contor cunoscut merge în AMBELE locuri:
- * în cutie (evidența contorului și a antenelor, ultimele valori) și în păstrare (impulsurile nu devin citire fără calibrare; se pot relua mai târziu).
+ * Clasifică mesajele: tot ce are numărul contorului merge în cutia de intrare — contor cunoscut SAU NU (cel necunoscut își ține volumul în așteptare până primește plătitor), cu volum sau fără
+ * (cadrele fără volum — configurare, doar impulsuri — intră în evidența contorului: ultimele valori, antenă, semnal). În lista păstrată rămâne doar ce nu se poate lega de niciun contor:
+ * mesaj fără numele contorului și cu un devEUI încă necunoscut (se reia singur când devEUI-ul e învățat) sau într-un format necunoscut (vezi accept).
  */
 function route(items: { raw: unknown; msg: IntegrationMsg }[], r: Resolver, now: number): { docs: { id: string; at: number; m: IntegrationMsg }[]; kept: Kept[] } {
   const docs: { id: string; at: number; m: IntegrationMsg }[] = [];
@@ -154,11 +164,9 @@ function route(items: { raw: unknown; msg: IntegrationMsg }[], r: Resolver, now:
   for (const { msg, raw } of items) {
     const n = numberOf(msg, r);
     if (msg.eui && msg.nameKey) learnEui(msg.eui, msg.nameKey);
-    const kind = n ? r.kindOf(n) : "unmatched";
-    if (!n || kind === "unmatched" || kind === "placeholder") { kept.push(keptDoc(raw, REASON_UNKNOWN, now)); continue; }
-    if (kind === "removed") { kept.push(keptDoc(raw, REASON_REMOVED, now)); continue; }
+    if (!n) { kept.push(keptDoc(raw, REASON_NOID, now)); continue; }
+    // orice mesaj cu numărul contorului se prelucrează și NU rămâne în lista păstrată: volumul, impulsurile, antena și semnalul se țin la zi pe contor (integration_seen)
     docs.push({ id: n, at: now, m: { ...msg, id: n } });
-    if (msg.pulse && !volumeOf(msg)) kept.push(keptDoc(raw, REASON_NOVOL, now));
   }
   return { docs, kept };
 }
@@ -209,7 +217,7 @@ export async function accept(items: unknown[]): Promise<AcceptResult> {
   for (const d of docs.slice(0, 20)) pushEv(s, { at: now, id: d.id, name: d.m.name ?? d.id, status: "primit" });
   for (const k of kept.filter((x) => x.reason !== REASON_NOVOL).slice(0, 5)) pushEv(s, { at: now, id: "", name: k.reason.slice(0, 60), status: "păstrat" });
   const reasons = [...new Set(kept.map((k) => k.reason))].slice(0, 5);
-  return { received: items.length, accepted: docs.length, kept: keptOnly, ...(reasons.length ? { reasons } : {}) };
+  return { received: items.length, accepted: items.length, applied: docs.length, kept: keptOnly, ...(reasons.length ? { reasons } : {}) };
 }
 
 /**
@@ -241,9 +249,7 @@ export async function reprocessKept(maxScan = 200_000, onlyReasons: string[] | n
         const p = parseMessage(k.raw, now);
         if (!p.ok) continue;
         const n = numberOf(p.msg, r);
-        if (!n || r.kindOf(n) !== "found") continue;
-        // un uplink doar cu impulsuri rămâne păstrat (evidența lui a intrat deja în cutie la primire); se mută doar când a devenit aplicabil (are volum)
-        if (k.reason === REASON_NOVOL && !volumeOf(p.msg)) continue;
+        if (!n) continue;
         docs.push({ id: n, at: now, m: { ...p.msg, id: n } });
         moveIds.push(k._id);
       }
@@ -259,6 +265,32 @@ export async function reprocessKept(maxScan = 200_000, onlyReasons: string[] | n
     s.reprocessing = false;
   }
   return { moved, remaining: await raw.estimatedDocumentCount() };
+}
+
+/**
+ * Volumele în așteptare: contoarele care au trimis date, dar nu erau încă în CRM (nu aveau plătitor). Ultimul lor volum (`integration_seen`: vol, vt, pend: true) se aplică ca citire a lunii
+ * de îndată ce contorul apare în CRM — aceleași reguli ca la orice altă citire (luna curentă, fără să calce o citire de teren). Rulează în fiecare minut; cost mic: contoarele încă necunoscute
+ * doar se potrivesc (fără scrieri). Întoarce câte s-au aplicat.
+ */
+export async function applyPending(): Promise<number> {
+  const s = st();
+  if (s.sweeping) return 0;
+  s.sweeping = true;
+  try {
+    const coll = await col<Document>(SEEN);
+    const docs = await coll.find({ pend: true, vol: { $type: "number" }, vt: { $type: "number" } }, { projection: { vol: 1, vt: 1 } }).limit(5000).toArray();
+    if (!docs.length) return 0;
+    const { results } = await applyLorawanFromIntegration(docs.map((d) => ({ name: String(d._id), volume: Number(d.vol), ts: new Date(Number(d.vt)) })));
+    const done = docs.filter((d) => results.get(String(d._id))?.kind === "found");
+    if (done.length) {
+      await coll.updateMany({ _id: { $in: done.map((d) => d._id) } as never }, { $set: { pend: false } });
+      for (const d of done.slice(0, 20)) pushEv(s, { at: Date.now(), id: String(d._id), name: String(d._id), status: "plătitor atribuit: citire aplicată" });
+      s.t.saved += done.length;
+    }
+    return done.length;
+  } finally {
+    s.sweeping = false;
+  }
 }
 
 /* ───────── procesul care golește cutia ───────── */
@@ -301,12 +333,14 @@ async function drainOnce(): Promise<number> {
   }
 
   let saved = 0, unchanged = 0, skipped = 0;
+  const foundIds = new Set<string>();
   if (rows.length) {
     const { results } = await applyLorawanFromIntegration(rows);
     for (const lw of rows) {
       const res = results.get(lw.name);
+      if (res?.kind === "found") foundIds.add(lw.name);
       const outs = res?.hits.map((h) => h.outcome) ?? [];
-      const status = res?.kind !== "found" ? (res?.kind === "removed" ? "scos din uz" : "necunoscut") : outs.includes("saved") ? STATUS.saved : outs.includes("unchanged") ? STATUS.unchanged : STATUS[outs[0] ?? "stale"];
+      const status = res?.kind !== "found" ? (res?.kind === "removed" ? "scos din uz" : "nu e în CRM încă") : outs.includes("saved") ? STATUS.saved : outs.includes("unchanged") ? STATUS.unchanged : STATUS[outs[0] ?? "stale"];
       if (outs.includes("saved")) saved++;
       else if (outs.includes("unchanged")) unchanged++;
       else skipped++;
@@ -331,7 +365,11 @@ async function drainOnce(): Promise<number> {
       const vol = applied.has(id) ? volumeOf(m) : null;
       const set: Document = { name: id, at: Date.now() };
       if (m.eui) set.eui = m.eui;
-      if (vol) set.vol = vol.v;
+      if (vol) {
+        set.vol = vol.v;
+        // contor încă necunoscut în CRM: volumul rămâne în așteptare și se aplică singur când contorul primește plătitor (applyPending)
+        set.pend = !foundIds.has(id);
+      }
       if (m.pulse) set.pulse = m.pulse.v;
       for (const k of ["rssi", "loRaSNR", "battery", "temp", "ieType"]) if (m.tel[k]) set[`tel.${k}`] = m.tel[k].v;
       const max: Document = { last: e.last };
@@ -408,7 +446,9 @@ export function startIntegrationWorker(): void {
       // fiecare mesaj păstrat are data lui de ștergere (`exp`): 90 de zile, uplink-urile doar cu impulsuri 30
       await raw.createIndex({ exp: 1 }, { expireAfterSeconds: 0 });
       await raw.createIndex({ reason: 1, _id: 1 });
-      await (await col<Document>(SEEN)).createIndex({ last: -1 });
+      const seenColl = await col<Document>(SEEN);
+      await seenColl.createIndex({ last: -1 });
+      await seenColl.createIndex({ pend: 1 }, { sparse: true });
       s.indexed = true;
     } catch (e) {
       console.error("[integration] indecși:", (e as Error).message);
@@ -416,8 +456,12 @@ export function startIntegrationWorker(): void {
     kick();
     // datele păstrate pentru că nu se cunoștea contorul se reiau automat: la 5 s după pornire și apoi în fiecare minut (contorul poate apărea între timp în CRM)
     const retry = () => void reprocessKept(200_000, AUTO_RETRY).catch((e) => console.error("[integration] reluarea datelor păstrate:", (e as Error).message));
+    // volumele contoarelor încă necunoscute se aplică singure când contorul primește plătitor în CRM
+    const sweep = () => void applyPending().catch((e) => console.error("[integration] volumele în așteptare:", (e as Error).message));
     setTimeout(retry, 5_000).unref?.();
+    setTimeout(sweep, 8_000).unref?.();
     setInterval(retry, 60_000).unref?.();
+    setInterval(sweep, 60_000).unref?.();
   })();
 }
 
@@ -427,11 +471,13 @@ export type IntegrationStats = {
   perSecond: { rx: number[]; ok: number[] }; rateRx10: number; rateOk10: number;
   lastBatch: { n: number; ms: number; at: number } | null; batchP50: number | null; batchP95: number | null;
   events: Ev[]; maxInbox: number; deadCount: number; keptCount: number;
+  /** contoare care trimit date, dar nu sunt încă în CRM (volumul lor așteaptă un plătitor) */
+  pendingMeters: number;
 };
 export async function integrationStats(): Promise<IntegrationStats> {
   const s = st();
   const inbox = await col<InboxDoc>(INBOX);
-  const [n, oldest, deadCount, keptCount] = await Promise.all([inbox.estimatedDocumentCount(), inbox.find({}, { projection: { at: 1 } }).sort({ _id: 1 }).limit(1).next(), (await col<Document>(DEAD)).estimatedDocumentCount(), (await col<Document>(RAW)).estimatedDocumentCount()]);
+  const [n, oldest, deadCount, keptCount, pendingMeters] = await Promise.all([inbox.estimatedDocumentCount(), inbox.find({}, { projection: { at: 1 } }).sort({ _id: 1 }).limit(1).next(), (await col<Document>(DEAD)).estimatedDocumentCount(), (await col<Document>(RAW)).estimatedDocumentCount(), (await col<Document>(SEEN)).countDocuments({ pend: true })]);
   const nowK = Math.floor(Date.now() / 1000);
   const rx: number[] = [], ok: number[] = [];
   for (let k = nowK - 59; k <= nowK; k++) {
@@ -446,14 +492,14 @@ export async function integrationStats(): Promise<IntegrationStats> {
     enabled: integrationEnabled(), startedWorker: s.started, depth: n, oldestAgeMs: oldest?.at ? Date.now() - oldest.at : null, lastError: s.lastError,
     totals: { ...s.t },
     perSecond: { rx, ok }, rateRx10: Math.round((sum(rx.slice(-10)) / 10) * 10) / 10, rateOk10: Math.round((sum(ok.slice(-10)) / 10) * 10) / 10,
-    lastBatch: s.lastBatch, batchP50: pct(0.5), batchP95: pct(0.95), events: s.events.slice(-40).reverse(), maxInbox: MAX_INBOX, deadCount, keptCount,
+    lastBatch: s.lastBatch, batchP50: pct(0.5), batchP95: pct(0.95), events: s.events.slice(-40).reverse(), maxInbox: MAX_INBOX, deadCount, keptCount, pendingMeters,
   };
 }
 
 /** Integrarea e pornită doar cu un token de cel puțin 24 de caractere în configurația serverului. */
 export const integrationEnabled = (): boolean => (process.env.INTEGRATION_TOKEN ?? "").trim().length >= 24;
 
-export type SeenRow = { id: string; name: string; branch: string | null; n: number; last: number; vol: number | null };
+export type SeenRow = { id: string; name: string; branch: string | null; n: number; last: number; vol: number | null; /** contorul e în CRM (are plătitor) */ known: boolean };
 export type KeptRow = { key: string; deviceName: string; app: string; n: number; last: number; meter: string | null; branch: string | null };
 export type IntegrationDevices = { seenTotal: number; seen: SeenRow[]; keptDevices: number; keptMatched: number; keptMessages: number; kept: KeptRow[] };
 
@@ -498,7 +544,11 @@ export async function checkMessage(x: unknown): Promise<{ ok: true; id: string; 
   const n = numberOf(p.msg, r);
   if (!n) return { ok: false, error: "contor necunoscut: trimite numele contorului (ex. S09840657) sau un devEUI deja cunoscut" };
   const kind = r.kindOf(n);
-  if (kind !== "found") return { ok: false, error: kind === "removed" ? `contorul ${n} e scos din uz în CRM` : `contorul ${n} nu există în CRM printre contoarele active (mesajul s-ar păstra pentru procesare ulterioară)` };
+  const vol0 = volumeOf(p.msg);
+  if (kind !== "found") {
+    // contor încă necunoscut în CRM: mesajul se primește și se prelucrează; volumul așteaptă plătitorul
+    return { ok: true, id: n, status: "pending", summary: { contor: n, volum_m3: vol0?.v ?? null, nota: kind === "removed" ? "contorul e scos din uz în CRM: mesajul se primește, volumul rămâne în așteptare" : "contorul nu e încă în CRM (nu are plătitor): mesajul se primește și volumul rămâne în așteptare; se aplică singur ca citire când contorul apare în CRM" } };
+  }
   const vol = volumeOf(p.msg);
   if (!vol) return { ok: true, id: n, status: "fără volum", summary: { contor: n, volum: null, impulsuri: p.msg.pulse?.v ?? null, telemetrie: p.msg.tel, nota: "mesajul se primește (evidența contorului), dar fără volum nu se face citire" } };
   const { results } = await applyLorawanFromIntegration([{ name: n, volume: vol.v, ts: new Date(vol.t) }], { dryRun: true });

@@ -13,7 +13,7 @@ export const dynamic = "force-dynamic";
  * Autentificare: `Authorization: Bearer <INTEGRATION_TOKEN>` (sau antetul `X-Integration-Token`). Corpul poate fi comprimat (`Content-Encoding: gzip`), maximum 8 MB.
  *
  * GARANȚIE: 200 = datele sunt salvate DURABIL. Dacă nu s-au putut salva (503 / eroare / fără răspuns), expeditorul REÎNCEARCĂ: aplicarea e idempotentă.
- * Răspunsuri: 200 {received, accepted, kept} · 401 token lipsă / greșit (cu motivul) · 413 mai mare de 8 MB · 503 ocupat / dezactivat (cu Retry-After).
+ * Răspunsuri: 200 {received, accepted, applied, kept} (accepted = toate mesajele primite și salvate: expeditorul trece la următorul; applied = se aplică acum pe contoare; kept = păstrate pentru mai târziu) · 401 token lipsă / greșit (cu motivul) · 413 mai mare de 8 MB · 503 ocupat / dezactivat (cu Retry-After).
  * Nu există blocare pe adresă: un token corect trece oricând.
  */
 const digest = (s: string) => createHash("sha256").update(s).digest();
@@ -77,7 +77,7 @@ export async function POST(req: Request) {
   } catch {
     items = text.trim() === "" ? [] : [{ __raw: text }];
   }
-  if (items.length === 0) return json({ received: 0, accepted: 0, kept: 0 });
+  if (items.length === 0) return json({ received: 0, accepted: 0, applied: 0, kept: 0 });
 
   try {
     return json(await accept(items));

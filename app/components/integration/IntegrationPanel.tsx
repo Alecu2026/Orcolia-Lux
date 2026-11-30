@@ -109,6 +109,7 @@ export default function IntegrationPanel({ can }: { can: IntegrationCan }) {
     field: t("nu se scrie: există o citire de teren"),
     stale: t("nu se scrie: transmisie din altă lună"),
     future: t("nu se scrie: ora e în viitor"),
+    pending: t("contor încă necunoscut în CRM: volumul așteaptă un plătitor"),
     "fără volum": t("se primește, dar fără volum nu se face citire"),
   };
   const verify = async () => {
@@ -139,7 +140,7 @@ export default function IntegrationPanel({ can }: { can: IntegrationCan }) {
 
   const bars: Bar[] = (s?.perSecond.rx ?? Array(60).fill(0)).map((v, i) => ({ label: t("acum {n} s", { n: 59 - i }), axis: i % 10 === 0 ? `−${59 - i} s` : "", value: v, ghost: 0 }));
   const lagBad = !!s && s.oldestAgeMs !== null && s.oldestAgeMs > 30_000;
-  const evStatus = (st: string) => (st === "primit" ? "" : st === "citire salvată" ? "ok" : st === "neschimbat" ? "" : "warn");
+  const evStatus = (st: string) => (st === "primit" ? "" : st === "citire salvată" || st.startsWith("plătitor atribuit") ? "ok" : st === "neschimbat" ? "" : "warn");
 
   return (
     <div className="integ">
@@ -150,8 +151,9 @@ export default function IntegrationPanel({ can }: { can: IntegrationCan }) {
           <div className={`stat ${s && s.depth > 1000 ? "alert" : ""}`}><div className="k">{t("În cutia de intrare")}</div><div className="v">{s ? nf.format(s.depth) : "—"}</div><div className="s">{s ? t("cel mai vechi: {a} · limita {b}", { a: age(s.oldestAgeMs), b: nf.format(s.maxInbox) }) : " "}</div></div>
           <div className="stat"><div className="k">{t("Ultimul pachet aplicat")}</div><div className="v">{s?.lastBatch ? `${nf.format(s.lastBatch.n)}` : "—"}</div><div className="s">{s?.lastBatch ? `${s.lastBatch.ms} ms · ${clock(s.lastBatch.at)}` : t("încă niciunul")}</div></div>
           <div className="stat"><div className="k">{t("Durată pachet (p50 / p95)")}</div><div className="v" style={{ fontSize: 18 }}>{s?.batchP50 != null ? `${s.batchP50} / ${s.batchP95} ms` : "—"}</div><div className="s">{t("ultimele 100 de pachete")}</div></div>
-          <div className={`stat ${s && s.keptCount > 0 ? "alert" : ""}`}><div className="k">{t("Păstrate pentru procesare ulterioară")}</div><div className="v">{s ? nf.format(s.keptCount) : "—"}</div><div className="s">{can.edit && <button type="button" className="btn btn-sm" onClick={reprocess}>{t("Reia acum")}</button>} {reMsg ?? t("alt format / contor necunoscut / fără volum")}</div></div>
+          <div className={`stat ${s && s.keptCount > 0 ? "alert" : ""}`}><div className="k">{t("Păstrate pentru procesare ulterioară")}</div><div className="v">{s ? nf.format(s.keptCount) : "—"}</div><div className="s">{can.edit && <button type="button" className="btn btn-sm" onClick={reprocess}>{t("Reia acum")}</button>} {reMsg ?? t("alt format / mesaj fără numele contorului")}</div></div>
           <div className={`stat ${s && s.deadCount > 0 ? "alert" : ""}`}><div className="k">{t("Respinse la aplicare")}</div><div className="v">{s ? nf.format(s.deadCount) : "—"}</div><div className="s">{t("în „integration_dead” (30 de zile)")}</div></div>
+          <div className={`stat ${s && s.pendingMeters > 0 ? "alert" : ""}`}><div className="k">{t("Contoare necunoscute în CRM")}</div><div className="v">{s ? nf.format(s.pendingMeters) : "—"}</div><div className="s">{t("volumul așteaptă un plătitor")}</div></div>
         </section>
 
         {lagBad && <p className="form-error" role="alert">{t("Mesajele așteaptă de {a}: aplicarea nu ține pasul sau baza de date e lentă. Nu se pierde nimic, dar citirile se actualizează cu întârziere.", { a: age(s?.oldestAgeMs ?? null) })}</p>}
@@ -168,7 +170,7 @@ export default function IntegrationPanel({ can }: { can: IntegrationCan }) {
                     <h3>{t("Integrare: mesaje direct de la LoRaWAN / antene")}</h3>
                     <p>
                       <span className={`badge ${s?.enabled ? "ok" : "danger"}`}>{s ? (s.enabled ? t("activă") : t("dezactivată: lipsește INTEGRATION_TOKEN")) : t("se verifică…")}</span>{" "}
-                      {t("Un răspuns 200 înseamnă că datele sunt salvate durabil. Mesajele cu numărul contorului și volumul devin citirea lunii în câteva secunde (aceleași reguli ca extragerea LoRaWAN: nu suprascriu citirea de teren, indexul se rotunjește la întreg); orice altceva se păstrează pentru procesare ulterioară (nu dă eroare). Dacă primești altceva decât 200 (503, timeout), reîncearcă: reîncercarea nu strică nimic.")}
+                      {t("Un răspuns 200 înseamnă că datele sunt salvate durabil. Mesajele cu numărul contorului și volumul devin citirea lunii în câteva secunde (aceleași reguli ca extragerea LoRaWAN: nu suprascriu citirea de teren, indexul se rotunjește la întreg); un contor încă necunoscut în CRM (fără plătitor) se primește la fel: volumul lui așteaptă și se aplică singur când contorul apare în CRM; orice altceva se păstrează pentru procesare ulterioară (nu dă eroare). Dacă primești altceva decât 200 (503, timeout), reîncearcă: reîncercarea nu strică nimic.")}
                     </p>
                   </div>
                 </header>
@@ -178,9 +180,9 @@ export default function IntegrationPanel({ can }: { can: IntegrationCan }) {
   -d '[ { "name": "S09840657", "volume_m3": 31.259, "ts": 1795464061182 } ]'
 
 # ${t("se poate trimite orice (obiect, listă, text), cel mult 8 MB; corpul poate fi comprimat: Content-Encoding: gzip")}
-# ${t("formate: rândul listei LoRaWAN { name, volume_m3, ts } · documentul de contor { tb: { name }, tel: { Volume_m3_Total: { t, v } } } · uplink ChirpStack")}
+# ${t("formate: rândul listei LoRaWAN { name, volume_m3, ts } · documentul de contor { tb: { name }, tel: { Volume_m3_Total: { t, v } } } · uplink brut ChirpStack (Axioma W1: volumul se decodează din cadrul fPort 100; alte cadre doar intră în evidența contorului)")}
 # ${t("contorul se identifică prin numărul din nume (fără „S”) sau prin devEUI (învățat din mesajele care au și nume)")}
-# ${t("răspuns: { \"received\": 1, \"accepted\": 1, \"kept\": 0 }  (accepted = se aplică pe contoare · kept = păstrat pentru procesare ulterioară)")}
+# ${t("răspuns: { \"received\": 1, \"accepted\": 1, \"applied\": 0, \"kept\": 1 }  (accepted = primit și salvat: treci la următorul · applied = se aplică acum pe contoare · kept = păstrat pentru procesare ulterioară)")}
 # ${t("401 token greșit (cu motivul)   ·   503 ocupat (Retry-After): reîncearcă")}`}</pre>
               </Widget>
             ) },

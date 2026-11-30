@@ -1,4 +1,5 @@
 import { normalizeMeterName } from "./lorawan";
+import { decodeW1, w1BytesOf, W1_PORT } from "./integration-axioma";
 import type { GwHit, IntegrationMsg, Parsed } from "./integration";
 
 /**
@@ -10,8 +11,10 @@ import type { GwHit, IntegrationMsg, Parsed } from "./integration";
  * Reguli:
  *  - contorul: `deviceName` (ex. „S09840657”), fără prefixul „S” = numărul contorului din CRM; `devEUI` se reține ca legătură (evenimentele fără nume se potrivesc după el);
  *  - momentul mesajului: `object.decodeTime`, nu `rxInfo.time` (ceasul antenei poate fi greșit);
- *  - volumul (m³): dacă decodorul îl pune în `object` (`volume_m3`, `Volume_m3_Total`, `volume`) — se face citire; altfel uplink-ul are doar impulsuri
+ *  - volumul (m³): (1) dacă decodorul îl pune în `object` (`volume_m3`, `Volume_m3_Total`, `volume`); (2) contoarele Axioma W1 (fPort 100) trimit payload-ul necodificat (`data` base64):
+ *    volumul curent se decodează din cadrul de 47 de octeți (vezi integration-axioma.ts, verificat pe toate contoarele din SCADA); (3) altfel uplink-ul are doar impulsuri
  *    (ultimul cadru CurrentDataMul / CurrentData): CRM-ul nu are calibrarea contorului (litri la instalare, valoarea inițială a modulului), deci mesajul se PĂSTREAZĂ;
+ *    un cadru de configurare (alt fPort, ex. 101) nu are volum: intră doar în evidența contorului;
  *  - stare: cadrul LastEventSeq (batteryTooLowVoltage, buttonPressed, magnet, offline); baterie și temperatură: cadrul DeviceStatus;
  *  - `ieType` = tipul ULTIMULUI cadru.
  */
@@ -80,9 +83,12 @@ export function uplinkToMsg(x: Record<string, unknown>, now: number = Date.now()
   const euiRaw = String(x.devEUI ?? "").trim().toLowerCase();
   if (!/^[0-9a-f]{16}$/.test(euiRaw)) return { ok: false, error: "uplink: devEUI invalid (se așteaptă 16 cifre hexazecimale)" };
   const obj = isObj(x.object) ? x.object : {};
-  const t = normTs(obj.decodeTime) ?? normTs(x.time ?? x.publishedAt) ?? now;
-  if (t > now + 36 * 3_600_000) return { ok: false, error: "uplink: decodeTime în viitor" };
   const rx = Array.isArray(x.rxInfo) && isObj(x.rxInfo[0]) ? (x.rxInfo[0] as Record<string, unknown>) : null;
+  const w1 = num(x.fPort) === W1_PORT ? decodeW1(w1BytesOf(x)) : null;
+  // momentul mesajului: decodeTime (dacă există), apoi ora primirii de la antenă (doar dacă e plauzibilă: ceasul antenei poate fi greșit), apoi ceasul contorului din cadru, apoi acum
+  const plausible = (t: number | null): number | null => (t !== null && t >= now - 3 * 86_400_000 && t <= now + 600_000 ? t : null);
+  const t = normTs(obj.decodeTime) ?? normTs(x.time ?? x.publishedAt) ?? plausible(normTs(rx?.time)) ?? plausible(w1 ? w1.time : null) ?? now;
+  if (t > now + 36 * 3_600_000) return { ok: false, error: "uplink: decodeTime în viitor" };
   const tx = isObj(x.txInfo) ? x.txInfo : null;
   const frames = Array.isArray(obj.decoded) ? obj.decoded.filter(isObj) : [];
 
@@ -125,6 +131,10 @@ export function uplinkToMsg(x: Record<string, unknown>, now: number = Date.now()
   if (typeof last === "string") put("ieType", last);
   const vol = volumeIn(obj);
   if (vol !== null) put("Volume_m3_Total", vol);
+  else if (w1) {
+    put("Volume_m3_Total", w1.volumeM3);
+    put("w1_status", w1.status);
+  }
 
   const dev = typeof x.deviceName === "string" ? x.deviceName.trim() : "";
   const attrs: IntegrationMsg["attrs"] = { devEUI: euiRaw, active: true, lastActivityTime: t };

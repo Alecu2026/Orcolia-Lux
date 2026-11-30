@@ -33,7 +33,7 @@ export async function seenPage(skip: number, limit: number, q = ""): Promise<See
   const rows: SeenRow[] = docs.map((d) => {
     const id = String(d._id);
     const c = classify({ name: id, volume: 1, ts: now });
-    return { id, name: String(d.name ?? id), branch: c.kind === "found" ? c.hits[0]?.name ?? null : null, n: Number(d.n) || 0, last: Number(d.last) || 0, vol: typeof d.vol === "number" ? d.vol : null };
+    return { id, name: String(d.name ?? id), branch: c.kind === "found" ? c.hits[0]?.name ?? null : null, n: Number(d.n) || 0, last: Number(d.last) || 0, vol: typeof d.vol === "number" ? d.vol : null, known: c.kind === "found" };
   });
   const v: SeenPage = { total, skip: sk, rows };
   cache.set(key, { at: Date.now(), v });
