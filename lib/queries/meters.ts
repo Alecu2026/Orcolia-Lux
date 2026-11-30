@@ -27,6 +27,7 @@ export type RecForMeters = {
   casa: string | null;
   apartament: string | null;
   dataDoc: string | null;
+  updatedAt: Date;
   meters: unknown;
   readings: unknown;
   lines: unknown;
@@ -34,8 +35,43 @@ export type RecForMeters = {
 
 const REC_SELECT = {
   id: true, clientId: true, nume: true, nrContract: true, contPersonal: true, oras: true, strada: true, casa: true, apartament: true,
-  dataDoc: true, meters: true, readings: true, lines: true,
+  dataDoc: true, updatedAt: true, meters: true, readings: true, lines: true,
 } as const;
+
+const monthFmt = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Chisinau", year: "numeric", month: "2-digit" });
+/** Luna („YYYY-MM”, fusul firmei) a unei date. */
+const monthOf = (d: Date): string => monthFmt.format(d).slice(0, 7);
+
+/**
+ * Înregistrarea CURENTĂ a unui abonat dintre toate lunile lui importate.
+ * 1C trimite și abonații care încă n-au factura lunii (fără document: `dataDoc` gol, legați prin UID-ul abonatului) — cu contoarele lor la zi, inclusiv cele montate
+ * în luna curentă. O astfel de înregistrare e cea curentă dacă a fost importată într-o lună MAI NOUĂ decât luna ultimei facturi; atunci `fill` = ultima factură,
+ * din care se completează citirile, liniile de calcul și sumele contoarelor care continuă. Când vine factura lunii, ea redevine cea curentă (aceeași lună ⇒ factura câștigă).
+ */
+export function pickCurrent<T extends { dataDoc: string | null; updatedAt: Date }>(recs: T[]): { primary: T; fill: T | null } | null {
+  let dated: T | null = null;
+  let fresh: T | null = null;
+  for (const r of recs) {
+    if (r.dataDoc) {
+      if (!dated || r.dataDoc > (dated.dataDoc ?? "")) dated = r;
+    } else if (!fresh || r.updatedAt > fresh.updatedAt) fresh = r;
+  }
+  if (fresh && (!dated || monthOf(fresh.updatedAt) > (dated.dataDoc ?? "").slice(0, 7))) return { primary: fresh, fill: dated };
+  const primary = dated ?? fresh;
+  return primary ? { primary, fill: null } : null;
+}
+
+/** Contoarele înregistrării curente; cele fără citire / linii de calcul (abonat fără factura lunii) le primesc pe ale aceluiași contor din ultima factură. */
+function extractCurrent(primary: Pick<RecForMeters, "meters" | "readings" | "lines">, fill: Pick<RecForMeters, "meters" | "readings" | "lines"> | null): ExtractedMeter[] {
+  const items = extractMeters(primary);
+  if (!fill) return items;
+  const old = extractMeters(fill);
+  return items.map((it) => {
+    if (it.reading || it.lines.length) return it;
+    const o = old.find((x) => x.meter.contor === it.meter.contor && x.meter.consumator === it.meter.consumator) ?? old.find((x) => x.meter.contor === it.meter.contor);
+    return o ? { ...it, reading: o.reading, lines: o.lines, water: o.water, sewer: o.sewer } : it;
+  });
+}
 
 export type ExtractedMeter = {
   /** Poziția în lista contoarelor înregistrării (după eliminarea dublurilor) — face parte din id-ul rândului. */
@@ -144,33 +180,48 @@ function staticFromRecord(rec: RecForMeters, items: ExtractedMeter[]): MeterStat
  */
 export async function buildMeterStatic(): Promise<MeterStatic[]> {
   if (DEMO) return [];
-  // 1) Ultima înregistrare a fiecărui abonat — doar câmpuri mici (colecția are ~19.000 de rânduri pe lună importată).
-  const index = await prisma.oneCRecord.findMany({ select: { id: true, contPersonal: true, nrContract: true, nume: true, dataDoc: true } });
-  const best = new Map<string, { id: string; dataDoc: string }>();
+  // 1) Înregistrarea curentă a fiecărui abonat (vezi pickCurrent) — doar câmpuri mici (colecția are ~19.000 de rânduri pe lună importată).
+  const index = await prisma.oneCRecord.findMany({ select: { id: true, contPersonal: true, nrContract: true, nume: true, dataDoc: true, updatedAt: true } });
+  const bySub = new Map<string, (typeof index)[number][]>();
   for (const r of index) {
     const k = subscriberKey(r);
-    const d = r.dataDoc ?? "";
-    const prev = best.get(k);
-    if (!prev || d > prev.dataDoc) best.set(k, { id: r.id, dataDoc: d });
+    const a = bySub.get(k);
+    if (a) a.push(r);
+    else bySub.set(k, [r]);
   }
-  const ids = [...best.values()].map((b) => b.id);
+  const pairs: { primary: string; fill: string | null }[] = [];
+  for (const recs of bySub.values()) {
+    const c = pickCurrent(recs);
+    if (c) pairs.push({ primary: c.primary.id, fill: c.fill?.id ?? null });
+  }
 
   // 2) Conținutul lor, în loturi mici (un filtru `id: { in: [mii] }` e extrem de lent în MongoDB), câteva loturi în paralel.
   const CHUNK = 400;
   const PARALLEL = 3;
-  const chunks: string[][] = [];
-  for (let i = 0; i < ids.length; i += CHUNK) chunks.push(ids.slice(i, i + CHUNK));
+  const chunks: (typeof pairs)[] = [];
+  for (let i = 0; i < pairs.length; i += CHUNK) chunks.push(pairs.slice(i, i + CHUNK));
   const out: MeterStatic[] = [];
   const accounts = new Set<string>();
   const clientIds = new Set<string>();
   for (let i = 0; i < chunks.length; i += PARALLEL) {
     const parts = await Promise.all(
-      chunks.slice(i, i + PARALLEL).map((c) => prisma.oneCRecord.findMany({ where: { id: { in: c } }, select: REC_SELECT })),
+      chunks.slice(i, i + PARALLEL).map(async (c) => {
+        const ids = c.flatMap((x) => (x.fill ? [x.primary, x.fill] : [x.primary]));
+        const docs = new Map((await prisma.oneCRecord.findMany({ where: { id: { in: ids } }, select: REC_SELECT })).map((d) => [d.id, d]));
+        return c.flatMap((x) => {
+          const primary = docs.get(x.primary);
+          if (!primary) return [];
+          const fill = x.fill ? docs.get(x.fill) ?? null : null;
+          return [{ primary, fill }];
+        });
+      }),
     );
-    for (const docs of parts) {
-      for (const rec of docs) {
-        const items = extractMeters(rec);
+    for (const list of parts) {
+      for (const { primary, fill } of list) {
+        const items = extractCurrent(primary, fill);
         if (items.length === 0) continue;
+        // abonat fără factura lunii: nume / adresă / contoare din înregistrarea nouă; plătitorul și data documentului din ultima factură, dacă lipsesc
+        const rec: RecForMeters = fill ? { ...primary, clientId: primary.clientId ?? fill.clientId, dataDoc: fill.dataDoc } : primary;
         if (rec.contPersonal) accounts.add(rec.contPersonal);
         if (rec.clientId) clientIds.add(rec.clientId);
         for (const row of staticFromRecord(rec, items)) out.push(row);
@@ -295,10 +346,12 @@ export async function getMeterDetail(id: string, opts: { historyLimit?: number }
     select: { ...REC_SELECT, consumers: true, tipSector: true, telefon: true, calculat: true, datorieAvans: true, deAchitat: true },
     take: 120,
   });
-  if (recs.length === 0) return null;
-  let rec = recs[0];
-  for (const x of recs) if ((x.dataDoc ?? "") > (rec.dataDoc ?? "")) rec = x;
-  const it = extractMeters(rec).filter((x) => x.meter.contor === p.contor)[p.k];
+  const cur = pickCurrent(recs);
+  if (!cur) return null;
+  // înregistrarea curentă (poate fi cea fără factura lunii); sumele abonatului (calculat, datorie, de achitat) vin din ultima factură
+  const rec = cur.primary;
+  const bill = cur.fill ?? rec;
+  const it = extractCurrent(rec, cur.fill).filter((x) => x.meter.contor === p.contor)[p.k];
   if (!it) return null;
 
   const consumers = arr<OneCConsumer>(rec.consumers);
@@ -349,12 +402,12 @@ export async function getMeterDetail(id: string, opts: { historyLimit?: number }
     subscriber: {
       nrContract: rec.nrContract,
       contPersonal: rec.contPersonal,
-      tipSector: rec.tipSector,
-      telefon: rec.telefon,
-      dataDoc: rec.dataDoc,
-      calculat: rec.calculat,
-      datorieAvans: rec.datorieAvans,
-      deAchitat: rec.deAchitat,
+      tipSector: rec.tipSector ?? bill.tipSector,
+      telefon: rec.telefon ?? bill.telefon,
+      dataDoc: bill.dataDoc,
+      calculat: bill.calculat,
+      datorieAvans: bill.datorieAvans,
+      deAchitat: bill.deAchitat,
     },
   };
 }
