@@ -918,7 +918,7 @@ export async function importApaCanalBuffer(buf: Buffer, opts: { ownerId: string;
     // verificările metrologice din 1C (СледующаяПоверка) intră în MeterMetrology (un eșec aici nu oprește scrierea Tabelului 1C)
     await syncOneCRecords(prisma, data, async (records) => {
       const m = await (await import("./metrology-import")).syncMetrologyFromOneC(records);
-      if (m.created || m.updated) console.log(`[apa-canal-import] verificări metrologice din 1C: ${m.created} noi, ${m.updated} schimbate, ${m.manual} introduse manual (neatinse), ${m.clientsUpdated} plătitori actualizați`);
+      if (m.created || m.updated) console.log(`[apa-canal-import] verificări metrologice din 1C: ${m.created} noi, ${m.updated} schimbate, ${m.replacedManual} manuale înlocuite cu data din 1C, ${m.clientsUpdated} plătitori actualizați`);
     });
     // Lista de contoare (/contoare) se construiește din aceste înregistrări: o reconstruim în fundal.
     await import("./meter-cache").then((m) => m.invalidateMeters()).catch((e) => console.error("[apa-canal-import] nu am putut marca lista de contoare:", e));

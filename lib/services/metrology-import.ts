@@ -10,15 +10,21 @@ import { invalidatePayers } from "./payer-cache";
  * Verificarea metrologică din 1C: pentru fiecare contor ACTIV cu „СледующаяПоверка” (scadența următoarei verificări), scrie data verificării (= scadența − 5 ani) în `MeterMetrology`
  * și ține la zi `Client.metrologyDueAt` (coloana și filtrul din Plătitori).
  *
- *  - ce a introdus personalul manual NU se atinge niciodată (rândurile lor au `userId`); rândurile venite din 1C au `userId` gol și se pun la zi la fiecare sincronizare;
+ *  - datele din 1C câștigă mereu, ca la telefon, email și nume: o dată introdusă manual de personal e înlocuită cu cea din 1C când diferă (rândul devine „din 1C”: `userId` gol);
  *  - un contor fără dată în 1C nu șterge nimic;
  *  - la rândurile CREATE acum din 1C, etapele de notificare deja atinse se marchează ca trimise: prima încărcare în masă nu trimite deodată SMS / email la sute de plătitori;
  *    etapele următoare (30 și 10 zile) pleacă normal, iar o dată schimbată ulterior de 1C reia etapele de la capăt.
  */
 export type MetrologyRecord = { clientId: string | null; contPersonal: string | null; nrContract: string | null; nume: string | null; meters: unknown };
-export type MetrologyImportResult = { created: number; updated: number; unchanged: number; manual: number; clientsUpdated: number };
+export type MetrologyImportResult = { created: number; updated: number; unchanged: number; /** din cele `updated`: câte erau introduse manual și au fost înlocuite cu data din 1C */ replacedManual: number; clientsUpdated: number };
 
 const CHUNK = 400;
+/** Etapele de notificare deja atinse pentru scadența (verificare + 5 ani), marcate ca trimise. */
+const reachedStages = (verified: string, today: string): string[] => {
+  const due = metrologyDueKey(verified);
+  const stage = metrologyStage(daysUntil(due, today));
+  return stage ? METROLOGY_STAGES.filter((s) => s >= stage).map((s) => metrologyStageKey(due, s)) : [];
+};
 const chunks = <T,>(a: T[], n: number): T[][] => {
   const out: T[][] = [];
   for (let i = 0; i < a.length; i += n) out.push(a.slice(i, i + n));
@@ -26,7 +32,7 @@ const chunks = <T,>(a: T[], n: number): T[][] => {
 };
 
 export async function syncMetrologyFromOneC(records: MetrologyRecord[]): Promise<MetrologyImportResult> {
-  const res: MetrologyImportResult = { created: 0, updated: 0, unchanged: 0, manual: 0, clientsUpdated: 0 };
+  const res: MetrologyImportResult = { created: 0, updated: 0, unchanged: 0, replacedManual: 0, clientsUpdated: 0 };
   const wanted = new Map<string, { contor: string; clientId: string | null; due: string }>();
   const removed = new Set<string>();
   for (const rec of records) {
@@ -46,19 +52,18 @@ export async function syncMetrologyFromOneC(records: MetrologyRecord[]): Promise
 
   const today = todayKey(DEFAULT_TZ);
   const creates: { meterId: string; contor: string; clientId: string | null; verifiedAt: Date; notified: string[] }[] = [];
-  const updates: { id: string; data: { contor: string; clientId: string | null; verifiedAt: Date; notified: string[] } }[] = [];
+  const updates: { id: string; data: { contor: string; clientId: string | null; verifiedAt: Date; notified: string[]; userId: null; userName: null } }[] = [];
   const touched = new Set<string>();
   for (const [meterId, w] of wanted) {
     const verified = metrologyVerifiedKey(w.due);
     const old = existing.get(meterId);
     if (old) {
-      if (old.userId) { res.manual++; continue; } // introdusă de personal: câștigă
       if (old.verified === verified) { res.unchanged++; continue; }
-      updates.push({ id: old.id, data: { contor: w.contor, clientId: w.clientId, verifiedAt: metrologyDate(verified), notified: [] } });
+      // prima preluare a unei date introduse manual: etapele deja atinse nu se retrimit (altfel prima sincronizare ar anunța în masă); o dată schimbată ulterior de 1C reia etapele
+      if (old.userId) res.replacedManual++;
+      updates.push({ id: old.id, data: { contor: w.contor, clientId: w.clientId, verifiedAt: metrologyDate(verified), notified: old.userId ? reachedStages(verified, today) : [], userId: null, userName: null } });
     } else {
-      const stage = metrologyStage(daysUntil(metrologyDueKey(verified), today));
-      const notified = stage ? METROLOGY_STAGES.filter((s) => s >= stage).map((s) => metrologyStageKey(metrologyDueKey(verified), s)) : [];
-      creates.push({ meterId, contor: w.contor, clientId: w.clientId, verifiedAt: metrologyDate(verified), notified });
+      creates.push({ meterId, contor: w.contor, clientId: w.clientId, verifiedAt: metrologyDate(verified), notified: reachedStages(verified, today) });
     }
     if (w.clientId) touched.add(w.clientId);
     if (old?.clientId && old.clientId !== w.clientId) touched.add(old.clientId);
