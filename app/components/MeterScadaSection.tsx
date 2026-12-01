@@ -54,10 +54,11 @@ export default function MeterScadaSection({ scada }: { scada: ScadaInfo | null |
         />
       )}
       <Item label={t("Adresa montării (SCADA)")} value={scada.address} />
-      <Item label={t("Antenă")} value={scada.gw?.name} />
+      {/* numele antenei și distanța vin doar pentru super-administrator (serverul le scoate pentru ceilalți): fără ele, rândurile nu apar deloc; semnalul se vede pentru toți */}
+      {scada.gw?.name ? <Item label={t("Antenă")} value={scada.gw.name} /> : null}
       <Item label={t("Semnal (RSSI / SNR)")} value={scada.gw && scada.gw.rssi !== null ? `${scada.gw.rssi} dBm${scada.gw.snr !== null ? ` / ${scada.gw.snr} dB` : ""}` : null} />
-      <Item label={t("Distanță până la antenă")} value={scada.gw?.km != null ? `${scada.gw.km.toLocaleString(tag)} km` : null} />
-      <Item label={t("Ultima transmisie (la preluarea din SCADA)")} value={when(scada.gw?.at ?? null) ?? when(scada.lastActivity)} />
+      {scada.gw?.km != null ? <Item label={t("Distanță până la antenă")} value={`${scada.gw.km.toLocaleString(tag)} km`} /> : null}
+      <Item label={t("Ultima transmisie (la preluarea din SCADA)")} value={when(scada.gw?.at ?? null) ?? when(scada.lastActivity)} />{/* fără antenă = ultima activitate a contorului */}
       <div className="px-3 py-2">
         {gallery.length > 1 ? (
           <div className="space-y-3">

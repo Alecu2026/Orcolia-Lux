@@ -87,6 +87,13 @@ export const toInfo = (d: ScadaDoc): ScadaInfo => ({
   gallery: (d.gal ?? []).map((x) => x.at),
 });
 
+/**
+ * Numele antenei și distanța până la ea le vede DOAR super-administratorul, ca pagina „Antene”: pentru ceilalți se scot de pe server, nu doar se ascund în pagină.
+ * Semnalul (RSSI / SNR) și momentul ultimei transmisii rămân pentru toți.
+ */
+export const scadaForViewer = (info: ScadaInfo | null, isSuperAdmin: boolean): ScadaInfo | null =>
+  info && !isSuperAdmin && info.gw ? { ...info, gw: { ...info.gw, name: "", km: null } } : info;
+
 /** Cheile cerute la SCADA pentru fiecare contor: DOAR câmpuri nesecrete (cheile de rețea — AppKey, NwkSKey, AppSKey, EncryptionKey — nu se cer și nu se păstrează niciodată). */
 export const SCADA_KEYS = [
   { type: "SERVER_ATTRIBUTE", key: "latitude" }, { type: "SERVER_ATTRIBUTE", key: "longitude" },
