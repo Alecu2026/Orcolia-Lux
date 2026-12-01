@@ -2,13 +2,13 @@ import { scadaKeysFor } from "./scada-meters";
 
 /**
  * Activitatea contoarelor LoRaWAN, ca în moldovagaz: când a trimis contorul ultima dată ceva.
- * Verde = sub 24 h, galben = 1–7 zile, roșu = peste 7 zile, gri = nu știm. Cod pur, folosit pe server și în browser.
+ * Verde = sub 24 h, galben = 1–7 zile, roșu = peste 7 zile, roșu închis = fără nicio activitate cunoscută (și ele inactive). Cod pur, folosit pe server și în browser.
  */
 export const DAY_MS = 86_400_000;
 /** 0 = sub 24 h · 1 = 1–7 zile · 2 = peste 7 zile · 3 = fără activitate cunoscută */
 export type ActBand = 0 | 1 | 2 | 3;
 export const bandOfLast = (last: number, now: number): ActBand => (last <= 0 ? 3 : now - last < DAY_MS ? 0 : now - last < 7 * DAY_MS ? 1 : 2);
-export const ACT_COLORS = ["#0ca30c", "#fab219", "#d03b3b", "#898781"] as const;
+export const ACT_COLORS = ["#0ca30c", "#fab219", "#d03b3b", "#a61e1e"] as const;
 /** etichetele treptelor (chei de traducere) */
 export const ACT_SHORT = ["<1 zi", "1<7 zile", ">7 zile", "fără activitate"] as const;
 /** valorile filtrului de activitate, în ordinea treptelor */

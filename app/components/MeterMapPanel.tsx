@@ -50,9 +50,9 @@ export default function MeterMapPanel({
   const set = (patch: Partial<MeterMapFilters>) => setFilters({ ...filters, ...patch });
   const withoutLoc = data ? Math.max(0, data.total - data.pins.length) : 0;
   const stats = useMemo(() => {
-    let read = 0, issue = 0;
-    for (const p of shown) { if (p.value != null) read++; if (p.issue) issue++; }
-    return { read, unread: shown.length - read, issue };
+    let read = 0, issue = 0, off = 0;
+    for (const p of shown) { if (p.value != null) read++; if (p.issue) issue++; if (p.st === "off") off++; }
+    return { read, unread: shown.length - read, issue, off };
   }, [shown]);
 
   return (
@@ -138,7 +138,7 @@ export default function MeterMapPanel({
               <div className="rounded-lg bg-[var(--color-surface-2)] px-2.5 py-1.5 text-xs">
                 <p><b data-map-meter-count="" className="tabular-nums">{shown.length}</b> {t("din {total} contoare cu locație", { total: pins.length })}</p>
                 <p className="mt-0.5 text-ink-soft">
-                  <span style={{ color: PIN_COLOR.read }}>●</span> {stats.read} {t("citite")} · <span style={{ color: PIN_COLOR.unread }}>●</span> {stats.unread} {t("necitite")} · <span style={{ color: PIN_COLOR.issue }}>●</span> {stats.issue} {t("cu neregulă")}
+                  <span style={{ color: PIN_COLOR.read }}>●</span> {stats.read} {t("citite")} · <span style={{ color: PIN_COLOR.unread }}>●</span> {stats.unread} {t("necitite")} · <span style={{ color: PIN_COLOR.issue }}>●</span> {stats.issue} {t("cu neregulă")} · <span style={{ color: PIN_COLOR.off }}>●</span> {stats.off} {t("LoRaWAN inactive")}
                 </p>
                 {withoutLoc > 0 && <p className="mt-0.5 text-ink-soft">{t("{n} contoare încă fără locație (se completează la citire)", { n: withoutLoc })}</p>}
                 {(data?.issuesNoLoc ?? 0) > 0 && (

@@ -6,7 +6,8 @@ import type { GeoJSONSource, Map as MlMap, Popup as MlPopup } from "maplibre-gl"
 import { useMessages, useT } from "@/lib/i18n/context";
 import { MAP_DEFAULT_CENTER, MAP_FONT, MAP_MAX_ZOOM, MAP_MIN_ZOOM, MAP_STYLE_URL, boundsFor, slimMapStyle, setLocalMapWorker } from "@/lib/map-config";
 import { cardHtml, hoverHtml, listHtml, navHtml } from "@/lib/map-popup";
-import { EMPTY_METER_FILTERS, PIN_COLOR, PIN_FUZZY_M, filterPins, type MeterMapFilters, type MeterPin } from "@/lib/map-meters";
+import { EMPTY_METER_FILTERS, PIN_COLOR, PIN_FUZZY_M, filterPins, withActivity, type MeterMapFilters, type MeterPin } from "@/lib/map-meters";
+import { useMeterActivity } from "./useMeterActivity";
 import MeterMapPanel from "./MeterMapPanel";
 import { ISSUE_LABELS, isIssueKind } from "@/lib/meter-issues";
 import { useMeterPins } from "./useMeterPins";
@@ -61,7 +62,11 @@ export default function ProjectsMapView({ pins, meters = false }: { pins: Projec
   const [showMeters, setShowMeters] = useState(meters);
   const [filters, setFilters] = useState<MeterMapFilters>(EMPTY_METER_FILTERS);
   const [filtersReady, setFiltersReady] = useState(false);
-  const mp = useMeterPins(meters && showMeters);
+  const mp0 = useMeterPins(meters && showMeters);
+  const act = useMeterActivity(meters && showMeters);
+  // contoarele LoRaWAN fără transmisie de peste 7 zile (sau niciodată) sunt roșii
+  const pinsAct = useMemo(() => withActivity(mp0.pins, act), [mp0.pins, act]);
+  const mp = { ...mp0, pins: pinsAct };
   const [draftQ, setDraftQ] = useState("");
   useEffect(() => {
     try {
@@ -116,7 +121,7 @@ export default function ProjectsMapView({ pins, meters = false }: { pins: Projec
 
   function meterPopupHtml(p: Props) {
     const st = p.st as MeterPin["st"];
-    const stLabel = st === "issue" ? t("Neregulă deschisă") : st === "read" ? t("Citit luna aceasta") : t("Necitit luna aceasta");
+    const stLabel = st === "issue" ? t("Neregulă deschisă") : st === "off" ? t("LoRaWAN inactiv (fără transmisie > 7 zile)") : st === "read" ? t("Citit luna aceasta") : t("Necitit luna aceasta");
     const id = encodeURIComponent(String(p.id));
     const acc = p.acc as number | null;
     const readLine = p.value != null ? String(p.value).replace(".", ",") + " m³" + (p.readAt ? " · " + new Date(p.readAt as number).toLocaleDateString("ro-RO", { timeZone: "Europe/Bucharest" }) : "") + (p.by ? " · " + p.by : "") + (p.portal ? " 🌐" : "") : "";
@@ -342,7 +347,7 @@ export default function ProjectsMapView({ pins, meters = false }: { pins: Projec
             source: "meters",
             filter: ["!", ["has", "point_count"]],
             paint: {
-              "circle-color": ["match", ["get", "st"], "issue", PIN_COLOR.issue, "read", PIN_COLOR.read, "unread", PIN_COLOR.unread, "#6b7280"],
+              "circle-color": ["match", ["get", "st"], "issue", PIN_COLOR.issue, "off", PIN_COLOR.off, "read", PIN_COLOR.read, "unread", PIN_COLOR.unread, "#6b7280"],
               "circle-radius": 7,
               "circle-stroke-width": 2,
               // locația nesigură (> 100 m) are contur gri, ca să se vadă că punctul e aproximativ
@@ -464,6 +469,7 @@ export default function ProjectsMapView({ pins, meters = false }: { pins: Projec
               <div className="flex items-center gap-2"><span className="size-3 rounded-full" style={{ background: PIN_COLOR.read }} /><span className="text-xs">{t("Contor citit luna aceasta")}</span></div>
               <div className="flex items-center gap-2"><span className="size-3 rounded-full" style={{ background: PIN_COLOR.unread }} /><span className="text-xs">{t("Contor necitit")}</span></div>
               <div className="flex items-center gap-2"><span className="size-3 rounded-full" style={{ background: PIN_COLOR.issue }} /><span className="text-xs">{t("Contor cu neregulă")}</span></div>
+              <div className="flex items-center gap-2"><span className="size-3 rounded-full" style={{ background: PIN_COLOR.off }} /><span className="text-xs">{t("LoRaWAN inactiv (fără transmisie > 7 zile)")}</span></div>
               <div className="flex items-center gap-2"><span className="flex size-5 items-center justify-center rounded-full bg-brand-strong text-[9px] font-bold text-white">N</span><span className="text-xs text-ink-soft">{t("Grup de contoare")}</span></div>
             </div>
           )}

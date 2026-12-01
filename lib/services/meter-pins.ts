@@ -1,6 +1,8 @@
 import "server-only";
 import { DEMO } from "../demo";
 import { getFieldList } from "./meter-readings";
+import { getPendingMeters } from "./lorawan-pending";
+import { scadaKey, scadaKeysFor } from "../scada-meters";
 import { checkConsum, fieldConsum, FAR_METERS } from "../meter-readings";
 import { prepareRoutes, routeOf } from "../meter-routes";
 import type { MeterPinsResponse, MeterPinTuple } from "../map-meters";
@@ -32,7 +34,21 @@ export async function getMeterPins(): Promise<MeterPinsResponse> {
     const suspect = consum != null && consum < 0 ? 1 : chk?.kind === "high" ? 2 : dist != null && dist > FAR_METERS ? 3 : chk?.kind === "low" ? 4 : 0;
     pins.push([t[0], t[1], t[2], t[3], lat, lng, t[15], t[6], t[7], t[16], t[17], routeOf({ sector: t[16], address: t[3] }, prepared), t[9], t[18] === 1 ? 1 : (t[21] ?? 0) >= 1 ? 2 : 0, suspect]);
   }
-  const value: MeterPinsResponse = { period: list.period, pins, routes: list.routes.map((r) => ({ id: r.id, name: r.name })), total: list.rows.length, issuesNoLoc };
+  // dispozitivele LoRaWAN din SCADA / integrare care nu sunt (încă) contoare în CRM: tot pe hartă (starea „inactiv” se calculează în browser, din activitate)
+  let extra = 0;
+  try {
+    const have = new Set<string>();
+    for (const t of list.rows) for (const k of scadaKeysFor(t[1])) have.add(k);
+    for (const p of (await getPendingMeters()).rows) {
+      if (have.has(scadaKey(p.contor))) continue;
+      extra++;
+      if (p.la == null || p.lo == null) continue;
+      pins.push([`l:${p.key}`, p.contor, "Fără abonat în 1C", p.addr, p.la, p.lo, null, null, null, null, null, null, null, 2, 0]);
+    }
+  } catch (e) {
+    console.error("[harta] contoarele fără abonat:", e instanceof Error ? e.message : e);
+  }
+  const value: MeterPinsResponse = { period: list.period, pins, routes: list.routes.map((r) => ({ id: r.id, name: r.name })), total: list.rows.length + extra, issuesNoLoc };
   memo = { at: Date.now(), value };
   return value;
 }

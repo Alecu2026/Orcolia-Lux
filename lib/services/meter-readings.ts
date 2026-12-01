@@ -157,7 +157,8 @@ export async function getFieldList(periodArg?: string | null): Promise<FieldList
     // Locația afișată: cea salvată pentru contor; altfel GPS-ul citirii de luna aceasta sau al ultimei citiri (citirile făcute înainte să existe „locația contorului”)
     const savedGeo = loc?.lat != null && loc.lng != null ? loc : cur?.lat != null && cur.lng != null ? cur : fb?.lat != null && fb.lng != null ? fb : null;
     // contor LoRaWAN fără GPS din teren (sau fără adresă): poziția și adresa de montare din SCADA; locația din teren / adresa din 1C rămân întâi
-    const sc = lw.map.has(r.id) && (!savedGeo || (!r.address && !fieldAddr)) ? scada(r.contor) : null;
+    // (și contoarele pe care SCADA le știe după număr, dar extragerea zilnică nu le-a marcat încă LoRaWAN: să nu lipsească de pe hartă)
+    const sc = !savedGeo || (!r.address && !fieldAddr) ? scada(r.contor) : null;
     const geo = savedGeo ?? (sc?.la != null && sc.lo != null ? { lat: sc.la, lng: sc.lo, accuracy: null } : null);
     return [
       r.id, r.contor, r.name, r.address || fieldAddr || sc?.addr || null,

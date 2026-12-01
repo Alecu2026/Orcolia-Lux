@@ -2730,6 +2730,8 @@ export const EN: Record<string, string> = {
   "Contor citit luna aceasta": "Meter read this month",
   "Contor necitit": "Unread meter",
   "Contor cu neregulă": "Meter with an issue",
+  "LoRaWAN inactiv (fără transmisie > 7 zile)": "LoRaWAN inactive (no transmission for > 7 days)",
+  "LoRaWAN inactive": "LoRaWAN inactive",
   "Grup de contoare": "Group of meters",
   "contoare pe hartă": "meters on the map",
   "Finalizare cerere": "Complete request",

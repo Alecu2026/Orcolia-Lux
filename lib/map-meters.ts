@@ -32,8 +32,8 @@ export type MeterPin = {
   /** Contor LoRaWAN (transmite automat). */
   auto: boolean;
   suspect: 0 | 1 | 2 | 3 | 4;
-  /** stare pentru culoare: neregulă (roșu) / citit luna aceasta (verde) / necitit */
-  st: "issue" | "read" | "unread";
+  /** stare pentru culoare: neregulă (roșu) / contor LoRaWAN inactiv (roșu) / citit luna aceasta (verde) / necitit */
+  st: "issue" | "off" | "read" | "unread";
   locality: string;
   _h: string;
 };
@@ -109,4 +109,18 @@ export function filterPins(pins: MeterPin[], f: MeterMapFilters): MeterPin[] {
   });
 }
 
-export const PIN_COLOR: Record<MeterPin["st"], string> = { issue: "#dc2626", read: "#16a34a", unread: "#f59e0b" };
+export const PIN_COLOR: Record<MeterPin["st"], string> = { issue: "#dc2626", off: "#dc2626", read: "#16a34a", unread: "#f59e0b" };
+
+/**
+ * Activitatea LoRaWAN peste punctele de pe hartă: un contor pe care SCADA / integrarea îl știe e „LoRaWAN”, iar dacă n-a transmis de peste 7 zile (sau niciodată) punctul devine roșu
+ * (o neregulă deschisă rămâne neregulă). `of` = `ActivityView.of`; fără activitate încărcată punctele rămân neschimbate.
+ */
+export function withActivity(pins: MeterPin[], view: { now: number; of: (r: { contor: string }) => { last: number } | null } | null): MeterPin[] {
+  if (!view) return pins;
+  return pins.map((p) => {
+    const a = view.of(p);
+    if (!a) return p;
+    const old = a.last <= 0 || view.now - a.last >= 7 * 86_400_000;
+    return { ...p, auto: true, st: !p.issue && old ? "off" : p.st };
+  });
+}
