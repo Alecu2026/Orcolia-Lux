@@ -3,8 +3,9 @@ import type { Document } from "mongodb";
 import { overlayAntennas, type LivePair } from "../antene-overlay";
 import { KM_EDGES, NO_QUERY, bandOf, passes, queryActive, queryString, type GwQuery } from "../gw-filter";
 import { col } from "../mongo-raw";
-import { GATEWAYS, GW_DEV, type GwDetail, type GwDevice, type GwLines, type GwRow, type GwState, type GwSummary } from "./gateways";
+import { GATEWAYS, GW_DEV, type DevGateway, type GwDetail, type GwDevice, type GwLines, type GwRow, type GwState, type GwSummary } from "./gateways";
 import { getMeterActivity } from "./meter-activity";
+import { distanceKm, scadaKey } from "../scada-meters";
 import { SCADA_COLLECTION } from "./scada-meters";
 
 /**
@@ -131,4 +132,48 @@ export async function antenneDetail(id: string, lite = false, q: GwQuery = NO_QU
     lines: linesOf(byKm), linesTotal: byKm.length,
     list: lite ? [] : [...inF].sort((a, b) => b.last - a.last).slice(0, 3000),
   };
+}
+
+export type AntenneDevice = { meter: { name: string; address: string | null; la: number | null; lo: number | null; last: number }; gateways: DevGateway[] };
+
+/**
+ * Antenele care aud un contor (pentru săgețile contor → antene de pe hartă și cardul contorului): toate antenele prin care au trecut mesajele lui (datele primite prin API) plus antena ultimului lui mesaj
+ * din SCADA. Principală = antena ultimului mesaj. Null dacă numărul nu e un contor cunoscut.
+ */
+export async function antenneDevice(contor: string): Promise<AntenneDevice | null> {
+  const key = scadaKey(contor);
+  if (!key || !/^[0-9A-Za-z_-]{1,40}$/.test(key)) return null;
+  const now = Date.now();
+  const [{ meters, antennas }, act, doc, pairs] = await Promise.all([
+    links(),
+    getMeterActivity(),
+    (await col<Document>(SCADA_COLLECTION)).findOne({ _id: key as never }, { projection: { addr: 1 } }),
+    (await col<Document>(GW_DEV)).find({ m: { $regex: "^s?0*" + key + "$", $options: "i" } as never }, { projection: { g: 1, n: 1, nr: 1, rs: 1, ns: 1, ss: 1, last: 1, rl: 1, sl: 1 } }).toArray(),
+  ]);
+  const m = meters.find((x) => x.key === key);
+  if (!m) return null;
+  type Acc = { n: number; nr: number; rs: number; ns: number; ss: number; last: number; rl: number | null; sl: number | null };
+  const by = new Map<string, Acc>();
+  for (const p of pairs) {
+    const g = typeof p.g === "string" ? p.g.toLowerCase() : "";
+    if (!g) continue;
+    const a = by.get(g) ?? { n: 0, nr: 0, rs: 0, ns: 0, ss: 0, last: 0, rl: null, sl: null };
+    a.n += Number(p.n) || 0; a.nr += Number(p.nr) || 0; a.rs += Number(p.rs) || 0; a.ns += Number(p.ns) || 0; a.ss += Number(p.ss) || 0;
+    if ((Number(p.last) || 0) >= a.last) { a.last = Number(p.last) || 0; a.rl = typeof p.rl === "number" ? p.rl : a.rl; a.sl = typeof p.sl === "number" ? p.sl : a.sl; }
+    by.set(g, a);
+  }
+  // antena ultimului mesaj intră mereu (și când n-are încă perechi în datele API)
+  if (m.gw && !by.has(m.gw)) by.set(m.gw, { n: 1, nr: 0, rs: 0, ns: 0, ss: 0, last: m.at, rl: m.rssi, sl: m.snr });
+  const gateways: DevGateway[] = [...by].map(([id, a]) => {
+    const ant = antennas.get(id);
+    const heard = Math.min(now, Math.max(a.last, ant?.heard ?? 0));
+    const km = m.la !== null && m.lo !== null && ant && ant.la !== null && ant.lo !== null ? Math.round(distanceKm(m.la, m.lo, ant.la, ant.lo) * 100) / 100 : null;
+    return {
+      id, name: ant?.name ?? id, la: ant?.la ?? null, lo: ant?.lo ?? null, km,
+      rssi: a.nr ? r1(a.rs / a.nr) : a.rl, snr: a.ns ? r1(a.ss / a.ns) : a.sl,
+      n: a.n, last: a.last, state: stateOf(heard, now), primary: id === m.gw,
+    };
+  });
+  gateways.sort((x, y) => Number(y.primary) - Number(x.primary) || (y.rssi ?? -999) - (x.rssi ?? -999) || y.n - x.n);
+  return { meter: { name: m.name, address: typeof doc?.addr === "string" ? doc.addr : null, la: m.la, lo: m.lo, last: act.m[key] ?? 0 }, gateways };
 }

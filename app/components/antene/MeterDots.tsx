@@ -2,10 +2,14 @@
 
 import L from "leaflet";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import type { AntenneDevice } from "@/lib/services/antene";
+import { mapLinks } from "@/lib/scada-meters";
 import { buildClusters, spotKey, worldSize, type Clusters } from "@/lib/geo";
 import { passes, type GwQuery } from "@/lib/gw-filter";
 import { ACT_COLORS, ACT_SHORT, bandOfLast } from "@/lib/meter-activity";
 import { gwGet } from "./gw-fetch";
+import MapCard, { IcoMeter, type CardMode } from "./MapCard";
 
 /**
  * Contoarele pe harta antenelor, ca în moldovagaz: grupuri cu NUMĂRUL de contoare (click = mărește), iar la zoom 17 și peste fiecare contor e un punct, colorat după ultima
@@ -36,14 +40,37 @@ function shownOf(p: Pts, sel: number, q: GwQuery | null): Int32Array {
   return Int32Array.from(out);
 }
 
-export default function MeterDots({ map, selected, query, onOpen }: { map: L.Map | null; selected: string | null; query: GwQuery | null; onOpen: (name: string) => void }) {
+export type PickedMeter = { id: string; name: string; la: number; lo: number };
+
+export default function MeterDots({ map, selected, query, picked, onPick, sideEl, onOpen }: {
+  map: L.Map | null; selected: string | null; query: GwQuery | null;
+  /** contorul ales (numărul lui) și funcția care îl alege / îl deselectează: starea o ține pagina, ca și stratul de antene să știe contorul */
+  picked: string | null; onPick: (m: PickedMeter | null) => void;
+  /** coloana de carduri a hărții (aceeași ca la antene): cardurile contorului și ale grupului se pun în ea */
+  sideEl: HTMLElement | null;
+  onOpen: (name: string) => void;
+}) {
   const cvRef = useRef<HTMLCanvasElement>(null);
   const [data, setData] = useState<Data | null>(null);
   const live = useRef<{ data: Data | null; shown: Int32Array; picked: string | null }>({ data: null, shown: new Int32Array(0), picked: null });
   const cache = useRef<{ zoom: number; cl: Clusters }[]>([]);
   const raf = useRef(0);
-  /** contorul pe care s-a apăsat (numărul lui, ca să rămână ales și după reîmprospătare) */
-  const [picked, setPicked] = useState<string | null>(null);
+  const [popMode, setPopMode] = useState<CardMode>("open");
+  const [grpMode, setGrpMode] = useState<CardMode>("open");
+  /** alege un contor (sau îl deselectează cu null): pagina primește și poziția lui, pentru săgețile spre antene */
+  const pick = useCallback((name: string | null) => {
+    const d = live.current.data, i = name !== null && d ? d.p.n.indexOf(name) : -1;
+    onPick(name !== null && d && i >= 0 ? { id: name, name, la: d.p.la[i], lo: d.p.lo[i] } : null);
+  }, [onPick]);
+  /** detaliile contorului ales (adresă, antene care îl aud), din datele SCADA + cele primite prin API */
+  const [info, setInfo] = useState<{ name: string; v: AntenneDevice | null } | null>(null);
+  useEffect(() => {
+    if (!picked) return;
+    const ac = new AbortController();
+    void gwGet<AntenneDevice>(`/api/antene?device=${encodeURIComponent(picked)}`, ac.signal, 20_000).then((v) => { if (!ac.signal.aborted) setInfo({ name: picked, v }); });
+    return () => ac.abort();
+  }, [picked]);
+  const dev = info && info.name === picked ? info.v : null;
   /** grupul de contoare din ACELAȘI loc (aceleași coordonate, ex. un bloc), pe care s-a apăsat: harta nu le mai poate despărți, deci se arată lista lor; + textul de căutare din listă */
   const [grp, setGrp] = useState<number | null>(null);
   const [gq, setGq] = useState("");
@@ -141,16 +168,17 @@ export default function MeterDots({ map, selected, query, onOpen }: { map: L.Map
         const dist = Math.hypot(cl.x[c] - ox - px, cl.y[c] - oy - py);
         if (dist <= (cl.cnt[c] === 1 ? dotFor(z) : radiusFor(cl.cnt[c])) + 5 && dist < bd) { bd = dist; best = c; }
       }
-      if (best < 0) { setPicked(null); setGrp(null); return; }
-      if (cl.cnt[best] > 1 && z >= NO_CLUSTER_ZOOM) { setPicked(null); setGq(""); setGrp(spotKey(d.p.la[cl.rep[best]], d.p.lo[cl.rep[best]])); return; }
+      if (best < 0) { pick(null); setGrp(null); return; }
+      if (cl.cnt[best] > 1 && z >= NO_CLUSTER_ZOOM) { pick(null); setGq(""); setGrpMode("open"); setGrp(spotKey(d.p.la[cl.rep[best]], d.p.lo[cl.rep[best]])); return; }
       setGrp(null);
-      if (cl.cnt[best] > 1) { setPicked(null); map.flyTo(map.unproject([cl.x[best], cl.y[best]], z), Math.min(map.getMaxZoom(), z + (z >= NO_CLUSTER_ZOOM ? 1 : 2)), { duration: 0.4 }); return; }
-      setPicked(d.p.n[cl.rep[best]]);
+      if (cl.cnt[best] > 1) { pick(null); map.flyTo(map.unproject([cl.x[best], cl.y[best]], z), Math.min(map.getMaxZoom(), z + (z >= NO_CLUSTER_ZOOM ? 1 : 2)), { duration: 0.4 }); return; }
+      setPopMode("open");
+      pick(d.p.n[cl.rep[best]]);
     };
     map.on("click", onClick);
     schedule();
     return () => { map.off("move zoom viewreset resize zoomend", schedule); map.off("zoomstart", clear); map.off("click", onClick); if (raf.current) cancelAnimationFrame(raf.current); raf.current = 0; clear(); };
-  }, [map, schedule]);
+  }, [map, schedule, pick]);
 
   /** contoarele din locul ales (după numărul contorului), pentru lista de grup */
   const grpList = useMemo(() => {
@@ -167,43 +195,54 @@ export default function MeterDots({ map, selected, query, onOpen }: { map: L.Map
   }, [grpList, data, gq]);
   const GRP_MAX = 300;
   const at = data && picked !== null ? data.p.n.indexOf(picked) : -1;
-  const card = data && at >= 0 ? { name: data.p.n[at], gw: data.p.g[at] >= 0 ? data.p.gw[data.p.g[at]].name : null, rssi: data.p.rs[at], last: data.p.a[at], band: bandOfLast(data.p.a[at], data.now) } : null;
+  const card = data && at >= 0 ? { name: data.p.n[at], gw: data.p.g[at] >= 0 ? data.p.gw[data.p.g[at]].name : null, rssi: data.p.rs[at], last: data.p.a[at], band: bandOfLast(data.p.a[at], data.now), la: data.p.la[at], lo: data.p.lo[at] } : null;
   const title = !view ? "" : view.selected ? `${nf.format(view.shown.length)} contoare auzite${view.name ? ` de ${view.name}` : ""}` : `${nf.format(view.shown.length)} contoare pe hartă`;
 
   return (
     <>
       <canvas ref={cvRef} className="gw-meters" aria-hidden="true" />
-      {data && grpList && grpList.length > 0 && (
-        <div className="gw-mcard gw-mgrp" role="dialog" aria-label="Contoarele din acest loc">
-          <button type="button" className="gw-mclose" aria-label="Închide" onClick={() => setGrp(null)}>×</button>
-          <b>{nf.format(grpList.length)} contoare în același loc</b>
+      {sideEl && data && grpList && grpList.length > 0 && createPortal(
+        <MapCard mode={grpMode} setMode={setGrpMode} icon={<IcoMeter />} label={`${grpList.length} contoare în același loc`} className="map-popup" role="dialog"
+          title={`${nf.format(grpList.length)} contoare în același loc`} sub="aceleași coordonate (de ex. o clădire): alege unul">
           <input className="gw-mgrp-q" type="search" inputMode="search" placeholder="caută contor" aria-label="Caută contor în listă" value={gq} onChange={(e) => setGq(e.target.value)} />
-          <ul className="gw-mgrp-l">
+          <ul className="map-grp">
             {grpShown.slice(0, GRP_MAX).map((i) => {
               const band = bandOfLast(data.p.a[i], data.now);
               return (
                 <li key={data.p.n[i]}>
-                  <button type="button" className="gw-mgrp-b" onClick={() => onOpen(data.p.n[i])} title="Deschide în Contoare">
+                  <button type="button" className={`map-grp-b${picked === data.p.n[i] ? " on" : ""}`} onClick={() => { setPopMode("open"); pick(data.p.n[i]); if (window.matchMedia("(max-width: 640px)").matches) setGrpMode("bar"); }}>
                     <span className="gw-adot" style={{ background: ACT_COLORS[band] }} aria-hidden="true" />
-                    <span className="gw-mgrp-n">{data.p.n[i]}</span>
-                    <span className="gw-mgrp-s">{data.p.a[i] > 0 ? `${ACT_SHORT[band]} · ${when(data.p.a[i])}` : "fără activitate"}</span>
+                    <span className="cell-main">{data.p.n[i]}</span>
+                    <span className="cell-sub">{data.p.a[i] > 0 ? `${ACT_SHORT[band]} · ${when(data.p.a[i])}` : "fără activitate"}</span>
                   </button>
                 </li>
               );
             })}
-            {grpShown.length === 0 && <li className="gw-mgrp-s" style={{ padding: "6px 4px" }}>niciun contor cu „{gq}”</li>}
-            {grpShown.length > GRP_MAX && <li className="gw-mgrp-s" style={{ padding: "6px 4px" }}>…încă {nf.format(grpShown.length - GRP_MAX)}; caută după număr ca să îl găsești</li>}
+            {grpShown.length === 0 && <li className="cell-sub" style={{ padding: "6px 4px" }}>niciun contor cu „{gq}”</li>}
+            {grpShown.length > GRP_MAX && <li className="cell-sub" style={{ padding: "6px 4px" }}>…încă {nf.format(grpShown.length - GRP_MAX)}; caută după număr ca să îl găsești</li>}
           </ul>
-        </div>
+          <div className="map-btns"><button type="button" className="btn btn-sm" onClick={() => { setGrp(null); pick(null); }}>Închide lista</button></div>
+        </MapCard>,
+        sideEl,
       )}
-      {card && (
-        <div className="gw-mcard" role="dialog" aria-label={`Contor ${card.name}`}>
-          <button type="button" className="gw-mclose" aria-label="Închide" onClick={() => setPicked(null)}>×</button>
-          <b>Contor {card.name}</b>
-          <div className="gw-mrow"><span className="gw-adot" style={{ background: ACT_COLORS[card.band] }} aria-hidden="true" />{card.last > 0 ? `${ACT_SHORT[card.band]} · ${when(card.last)}` : "fără activitate cunoscută"}</div>
-          <div>{card.gw ? `Antenă: ${card.gw}${card.rssi ? ` · ${card.rssi} dBm` : ""}` : "Nicio antenă (încă)"}</div>
-          <button type="button" className="btn btn-sm" onClick={() => onOpen(card.name)}>Deschide în Contoare</button>
-        </div>
+      {sideEl && card && createPortal(
+        <MapCard mode={popMode} setMode={setPopMode} icon={<IcoMeter />} label={`Contor ${card.name}`} className="map-popup" role="dialog" title={`Contor ${card.name}`} sub={dev?.meter.address ?? ACT_SHORT[card.band]}>
+          <dl className="gw-kv" style={{ margin: "8px 0", fontSize: 12.5 }}>
+            <span>Ultima activitate</span>
+            <b className="gw-mrow"><span className="gw-adot" style={{ background: ACT_COLORS[card.band] }} aria-hidden="true" />{card.last > 0 ? `${ACT_SHORT[card.band]} · ${when(card.last)}` : "necunoscută"}</b>
+            <span>Adresă</span><b>{dev?.meter.address ?? "—"}</b>
+            <span>Locație</span><b className="mono">{card.la.toFixed(6)}, {card.lo.toFixed(6)}</b>
+            <span>Antenă principală</span>
+            <b>{card.gw ? `${card.gw}${card.rssi ? ` · ${card.rssi} dBm` : ""}${dev?.gateways.find((g) => g.primary)?.km != null ? ` · ${dev.gateways.find((g) => g.primary)?.km} km` : ""}` : "nicio antenă (încă)"}</b>
+            <span>Antene care îl aud</span><b>{dev ? nf.format(dev.gateways.length) : "…"}</b>
+          </dl>
+          <div className="map-btns">
+            <button type="button" className="btn btn-sm btn-primary" onClick={() => onOpen(card.name)}>Deschide în Contoare</button>
+            {(() => { const l = mapLinks(card.la, card.lo); return (<><a className="btn btn-sm" href={l.google} target="_blank" rel="noopener noreferrer">Google Maps</a><a className="btn btn-sm" href={l.waze} target="_blank" rel="noopener noreferrer">Waze</a></>); })()}
+          </div>
+          <div className="map-btns"><button type="button" className="btn btn-sm" onClick={() => pick(null)}>Deselectează contorul</button></div>
+        </MapCard>,
+        sideEl,
       )}
       {view && (
         <div className={`gw-mleg${legend ? "" : " gw-mleg-min"}`} aria-label="Legenda contoarelor">

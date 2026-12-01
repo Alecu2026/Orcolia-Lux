@@ -121,7 +121,10 @@
 .antene .map-side > .map-icon-btn { flex: none; align-self: flex-end; }
 .antene .map-side > .gw-legend { flex: none; }
 .antene .map-side > .gw-panel { display: flex; flex-direction: column; overflow: hidden; min-height: 52px; }
-.antene .map-side > .gw-panel > .map-fold-row { flex: none; }
+.antene .map-side > .gw-panel > .map-fold-row,
+.antene .map-side > .map-popup > .map-fold-row { flex: none; }
+.antene .map-side > .map-popup { display: flex; flex-direction: column; overflow: hidden; min-height: 52px; }
+.antene .map-side > .map-popup .gw-mgrp-q { margin: 8px 0 4px; }
 .antene .map-card-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
 .antene .map-card-bar .map-fold-row { margin: 0; }
 .antene .map-side .gw-legend { position: static; right: auto; top: auto; max-width: none; z-index: auto; order: -1; }
@@ -209,13 +212,8 @@
 .antene .gw-mcard { position: absolute; left: 56px; top: 10px; z-index: 730; display: grid; gap: 6px; min-width: 170px; max-width: calc(100% - 130px); padding: 10px 34px 10px 12px; border-radius: 10px; font-size: 13px; background: #fff; color: #1b2733; box-shadow: 0 3px 14px rgba(0,0,0,.35); }
 .antene .gw-mcard b { font-size: 14px; }
 .antene .gw-mcard .btn { justify-self: start; background: #fff; color: #1b2733; }
-/* lista contoarelor din același loc (un bloc): se derulează doar lista */
-.antene .gw-mgrp { display: flex; flex-direction: column; gap: 6px; left: 56px; right: 10px; max-width: 420px; max-height: calc(100% - 20px); overflow: hidden; }
-.antene .gw-mgrp-q { height: 34px; padding: 0 10px; border: 1px solid #c7ced6; border-radius: 8px; font: inherit; color: #1b2733; background: #fff; }
-.antene .gw-mgrp-l { list-style: none; margin: 0; padding: 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
-.antene .gw-mgrp-b { display: grid; grid-template-columns: auto auto 1fr; align-items: center; gap: 8px; width: 100%; padding: 8px 6px; border: 0; border-bottom: 1px solid #e5e9ee; background: transparent; color: #1b2733; font: inherit; text-align: left; cursor: pointer; }
-.antene .gw-mgrp-b:hover, .antene .gw-mgrp-b:focus-visible { background: #eef3f9; outline: none; }
-.antene .gw-mgrp-n { font-weight: 700; }
-.antene .gw-mgrp-s { color: #5b6673; font-size: 12px; }
+/* câmpul de căutare din lista unui grup de contoare */
+.antene .gw-mgrp-q { height: 34px; padding: 0 10px; border: 1px solid var(--border-strong); border-radius: 8px; font: inherit; color: var(--text); background: var(--surface); }
+.antene .map-grp-b { align-items: center; }
 .antene .gw-mclose { position: absolute; right: 4px; top: 2px; width: 28px; height: 28px; border: 0; background: transparent; color: #5b6673; font-size: 20px; line-height: 1; cursor: pointer; }
 

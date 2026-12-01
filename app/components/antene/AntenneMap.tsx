@@ -55,6 +55,10 @@ export default function AntenneMap() {
 
   /** filtrul pornit al hărții (rază / perioadă), pentru punctele contoarelor */
   const [query, setQuery] = useState<GwQuery | null>(null);
+  /** contorul ales pe hartă (click pe un punct sau din lista unui grup): i se desenează săgeți spre antenele care îl aud și are un card minimizabil */
+  const [meter, setMeter] = useState<{ id: string; name: string; la: number; lo: number } | null>(null);
+  const pickMeter = useCallback((m: { id: string; name: string; la: number; lo: number } | null) => setMeter(m), []);
+  const dropMeter = useCallback(() => setMeter(null), []);
 
   useEffect(() => {
     const box = boxRef.current;
@@ -103,16 +107,16 @@ export default function AntenneMap() {
       <div ref={wrapRef} className={`mapwrap${full ? " map-pseudo" : ""}`} style={full ? undefined : { height: "calc(100dvh - 200px)", minHeight: 520 }}>
         <div className="map-stage">
           <div ref={boxRef} className="map-leaflet" role="application" aria-label="Harta antenelor" />
-          <MeterDots map={map} selected={selected} query={query} onOpen={(name) => router.push(`/contoare?q=${encodeURIComponent(name)}`)} />
+          <MeterDots map={map} selected={selected} query={query} picked={meter?.name ?? null} onPick={pickMeter} sideEl={sideEl} onOpen={(name) => router.push(`/contoare?q=${encodeURIComponent(name)}`)} />
           <GatewayLayer
             map={map}
             enabled
-            meterId={null}
-            meterName=""
-            meterLa={null}
-            meterLo={null}
+            meterId={meter?.id ?? null}
+            meterName={meter?.name ?? ""}
+            meterLa={meter?.la ?? null}
+            meterLo={meter?.lo ?? null}
             onOpen={(id) => router.push(`/contoare?q=${encodeURIComponent(id)}`)}
-            onPickGateway={() => undefined}
+            onPickGateway={dropMeter}
             legend={legend}
             onCloseLegend={() => setLegend(false)}
             sideEl={sideEl}

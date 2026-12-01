@@ -27,12 +27,18 @@ export default function PhotoLightbox({ items, start = 0, alt, onClose }: { item
     setIdx((i) => { const n = Math.min(items.length - 1, Math.max(0, to)); if (n !== i) setView(FIT); return n; });
   }, [items.length]);
   const [drag, setDrag] = useState(false);
+  /** un deget (sau mouse-ul) e apăsat: poza urmărește degetul direct, fără animație (animația de 80 ms în timpul gestului făcea imaginea să tremure) */
+  const [touching, setTouching] = useState(false);
   const stageRef = useRef<HTMLDivElement>(null);
   const imgRef = useRef<HTMLImageElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   /** degetele / mouse-ul apăsate acum (pentru mutare și ciupire) */
   const ptrs = useRef(new Map<number, { x: number; y: number }>());
-  const gesture = useRef<{ dist: number; s: number; moved: boolean }>({ dist: 0, s: 1, moved: false });
+  const gesture = useRef<{ moved: boolean }>({ moved: false });
+  /** începutul ciupirii: distanța dintre degete, mijlocul lor (față de centrul ferestrei) și starea pozei atunci; mărirea și mutarea se calculează DIN ACEASTĂ stare, nu pas cu pas */
+  const pinch = useRef<{ dist: number; mid: { x: number; y: number }; view: View } | null>(null);
+  const viewRef = useRef<View>(FIT);
+  useEffect(() => { viewRef.current = view; }, [view]);
   /** ținta de închidere: apăsarea pe fundal închide doar dacă nu a fost o mutare */
   const downOnBackdrop = useRef(false);
 
@@ -87,9 +93,10 @@ export default function PhotoLightbox({ items, start = 0, alt, onClose }: { item
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     ptrs.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     gesture.current.moved = false;
+    setTouching(true);
     if (ptrs.current.size === 2) {
       const [a, b] = [...ptrs.current.values()];
-      gesture.current.dist = Math.hypot(a.x - b.x, a.y - b.y);
+      pinch.current = { dist: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)), mid: centre({ clientX: (a.x + b.x) / 2, clientY: (a.y + b.y) / 2 }), view: viewRef.current };
       downOnBackdrop.current = false;
     }
   };
@@ -98,12 +105,14 @@ export default function PhotoLightbox({ items, start = 0, alt, onClose }: { item
     if (!p) return;
     const dx = e.clientX - p.x, dy = e.clientY - p.y;
     ptrs.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    if (ptrs.current.size === 2) {
-      // ciupire: mărirea urmează distanța dintre degete, în jurul punctului de mijloc
+    const pc = pinch.current;
+    if (ptrs.current.size === 2 && pc) {
+      // ciupire + mutare cu două degete: punctul pozei care era sub mijlocul degetelor la început rămâne sub mijlocul lor de acum
       const [a, b] = [...ptrs.current.values()];
       const d = Math.hypot(a.x - b.x, a.y - b.y);
-      if (gesture.current.dist > 0 && d > 0) { const m = centre({ clientX: (a.x + b.x) / 2, clientY: (a.y + b.y) / 2 }); zoomAt(d / gesture.current.dist, m.x, m.y); }
-      gesture.current.dist = d;
+      const m = centre({ clientX: (a.x + b.x) / 2, clientY: (a.y + b.y) / 2 });
+      const sc = clamp(pc.view.s * (d / pc.dist), MIN, MAX), k = sc / pc.view.s;
+      setView(limit({ s: sc, x: m.x - (pc.mid.x - pc.view.x) * k, y: m.y - (pc.mid.y - pc.view.y) * k }, stageRef.current, imgRef.current));
       gesture.current.moved = true;
       return;
     }
@@ -116,7 +125,8 @@ export default function PhotoLightbox({ items, start = 0, alt, onClose }: { item
   const onUp = (e: React.PointerEvent) => {
     ptrs.current.delete(e.pointerId);
     setDrag(false);
-    gesture.current.dist = 0;
+    if (ptrs.current.size < 2) pinch.current = null;
+    if (ptrs.current.size === 0) { setTouching(false); setView((v) => (v.s < 1.02 ? FIT : v)); } // aproape de mărimea inițială: se așază exact
     if (e.type === "pointerup" && downOnBackdrop.current && !gesture.current.moved && ptrs.current.size === 0) onClose();
     downOnBackdrop.current = false;
   };
@@ -154,7 +164,7 @@ export default function PhotoLightbox({ items, start = 0, alt, onClose }: { item
           alt={alt}
           draggable={false}
           className="absolute left-1/2 top-1/2 max-h-full max-w-full object-contain"
-          style={{ transform: `translate(-50%, -50%) translate(${view.x}px, ${view.y}px) scale(${view.s})`, transition: drag ? "none" : "transform 80ms ease-out" }}
+          style={{ transform: `translate(-50%, -50%) translate(${view.x}px, ${view.y}px) scale(${view.s})`, transition: touching ? "none" : "transform 120ms ease-out", willChange: "transform" }}
         />
       </div>
       {items.length > 1 && (
