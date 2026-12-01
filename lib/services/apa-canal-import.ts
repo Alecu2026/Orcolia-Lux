@@ -7,6 +7,7 @@ import { buildOneCRecords, makeNameFixer } from "../apa-canal-1c";
 import { prisma } from "../prisma";
 import { bumpClientEpoch, bumpClientSearchEpoch } from "../lookup-memory";
 import { apaCanalDueDate } from "../apa-canal-due";
+import { firstEmail } from "../payer-notify";
 
 /**
  * Import date Apă-Canal dintr-un export 1C (JSON, de regulă codificat Windows-1251) — formatul
@@ -130,6 +131,8 @@ export type ExistingClientLite = {
   name: string;
   /** Telefonul din aplicație — datele din 1C îl suprascriu mereu (când 1C are unul). */
   phone?: string | null;
+  /** Emailul din aplicație — datele din 1C îl suprascriu (când 1C are unul valid). */
+  email?: string | null;
   /** Instantaneul datelor 1C de pe fișa plătitorului — comparat cu 1C la fiecare sincronizare (oglindire). */
   consumAddress?: string | null;
   meterNumber?: string | null;
@@ -361,12 +364,12 @@ export function buildApaCanalPlan(
       };
     });
 
-  // Oglindire: datele din 1C câștigă MEREU și se aplică zilnic — ce e în 1C e și în aplicație. Câmpurile care există DOAR în aplicație (notițe, email, Telegram, parolă portal, programări...) nu se ating.
+  // Oglindire: datele din 1C câștigă MEREU și se aplică zilnic — ce e în 1C e și în aplicație. Câmpurile care există DOAR în aplicație (notițe, Telegram, parolă portal, programări...) nu se ating.
   // Un câmp GOL în 1C nu șterge valoarea din aplicație. Numele se suprascrie doar dacă 1C nu l-a pierdut: exportul înlocuiește Ș/Ț cu „?”, iar un nume cu „?” ar strica numele corectat în aplicație.
   type ClientChange = { camp: string; api: string; aplicatie: string };
   const mirrorClient = (
     c: ExistingClientLite,
-    v: { name: string; phone: string | null; snapshot?: { consumAddress: string | null; meterNumber: string | null; meterCurrReading: number | null; meterReadingEstimated: boolean; grandTotal: number; sectorNr: string | null } },
+    v: { name: string; phone: string | null; email?: string | null; snapshot?: { consumAddress: string | null; meterNumber: string | null; meterCurrReading: number | null; meterReadingEstimated: boolean; grandTotal: number; sectorNr: string | null } },
   ): { upd: Prisma.ClientUpdateInput; changes: ClientChange[] } => {
     const upd: Prisma.ClientUpdateInput = {};
     const changes: ClientChange[] = [];
@@ -375,6 +378,12 @@ export function buildApaCanalPlan(
       chg("Telefon", v.phone, c.phone);
       upd.phone = v.phone;
       c.phone = v.phone;
+    }
+    // Ca telefonul și numele: emailul din 1C câștigă și înlocuiește pe cel din aplicație (un email gol în 1C nu șterge nimic).
+    if (v.email && v.email.toLowerCase() !== (c.email ?? "").trim().toLowerCase()) {
+      chg("Email", v.email, c.email);
+      upd.email = v.email;
+      c.email = v.email;
     }
     if (v.name && !v.name.includes("?") && v.name !== c.name) {
       chg("Nume", v.name, c.name);
@@ -460,7 +469,8 @@ export function buildApaCanalPlan(
     };
     const docBase = { uid, number, name, contPersonal: contPersonalRaw || null, contract: str(sub["НомерДоговора"]) || null, period: `${period.slice(0, 4)}-${period.slice(4)}`, api: apiValues };
 
-    const phone = str(sub["Телефон"]) || null;
+    const phone = str(sub["Телефон"]) || null; // câmpul întreg, ca în 1C (poate avea mai multe numere); SMS-ul pleacă la primul număr valid (vezi normalizePhone)
+    const email = firstEmail(str(sub["Email"]));
     const consumAddress = [
       str(sub["Город"]),
       str(sub["Улица"]) ? `str. ${str(sub["Улица"])}` : "",
@@ -524,6 +534,7 @@ export function buildApaCanalPlan(
         const m = mirrorClient(owner, {
           name,
           phone,
+          email,
           snapshot: { consumAddress, meterNumber, meterCurrReading: meterCurrReadingNum, meterReadingEstimated, grandTotal: apiValues.deAchitat, sectorNr },
         });
         ownerChanges = m.changes;
@@ -622,7 +633,7 @@ export function buildApaCanalPlan(
         existing.apaCanalContract = contractRaw;
         clientByContract.set(contractRaw, existing);
       }
-      if (newest) Object.assign(upd, mirrorClient(existing, { name, phone }).upd);
+      if (newest) Object.assign(upd, mirrorClient(existing, { name, phone, email }).upd);
       clientUpdates.push({ id: existing.id, data: upd });
     } else {
       createdNew++;
@@ -633,6 +644,7 @@ export function buildApaCanalPlan(
         userId: ctx.ownerId,
         name,
         phone,
+        ...(email ? { email } : {}),
         meterSeries,
         meterNumber,
         meterCurrReading: meterCurrReadingNum,
@@ -826,12 +838,14 @@ type OneCPrisma = {
  * în pas cu fiecare import: înlocuiește înregistrările abonaților din fișier. Rulat după
  * applyApaCanalPlan, ca facturile să existe deja (legătura cu clientul se face după nr. factură).
  */
-export async function syncOneCRecords(prisma: OneCPrisma, data: ApaCanalRawData): Promise<number> {
+export async function syncOneCRecords(prisma: OneCPrisma, data: ApaCanalRawData, onRecords?: (records: (ReturnType<typeof buildOneCRecords>[number] & { clientId: string | null })[]) => Promise<void>): Promise<number> {
   const invs = await prisma.invoice.findMany({ where: { kind: "APA_CANAL" }, select: { number: true, clientId: true } });
   const clientByNumber = new Map(invs.map((i) => [i.number, i.clientId]));
   // Numele cu "?" (Ș/Ț pierdute de exportul 1C) se iau din clienții din PWA, unde sunt deja corectate.
   const clients = await prisma.client.findMany({ select: { id: true, name: true, meterSeries: true } });
   const records = buildOneCRecords(data, { fixName: makeNameFixer(clients, clientByNumber) });
+
+  if (onRecords) await onRecords(records.map((r) => ({ ...r, clientId: (r.invoiceNumber && clientByNumber.get(r.invoiceNumber)) || null }))).catch((e) => console.error("[apa-canal-import] pas după Tabelul 1C:", e));
 
   // Loturi de câte 500 de UID-uri (fiecare: șterge vechile + inserează noile), câte 4 în paralel — loturile
   // au UID-uri diferite, deci nu se calcă între ele. Secvențial, ~18.000 de înregistrări durau ~100 s din
@@ -877,7 +891,7 @@ export async function importApaCanalBuffer(buf: Buffer, opts: { ownerId: string;
     // altcineva, toți ar părea "noi" și s-ar dubla.
     prisma.client.findMany({
       select: {
-        id: true, name: true, phone: true, meterSeries: true, portalActivatedAt: true, lastInvoiceIssueDate: true, apaCanalContract: true,
+        id: true, name: true, phone: true, email: true, meterSeries: true, portalActivatedAt: true, lastInvoiceIssueDate: true, apaCanalContract: true,
         consumAddress: true, meterNumber: true, meterCurrReading: true, meterReadingEstimated: true, lastInvoiceGrandTotal: true, lastInvoiceSectorNr: true,
       },
     }),
@@ -901,7 +915,11 @@ export async function importApaCanalBuffer(buf: Buffer, opts: { ownerId: string;
   const applied = await applyApaCanalPlan(prisma, plan);
   (await import("../portal-cache")).bumpPortalEpoch(); // facturile și contoarele tuturor clienților s-au putut schimba: portalul le citește din nou
   try {
-    await syncOneCRecords(prisma, data);
+    // verificările metrologice din 1C (СледующаяПоверка) intră în MeterMetrology (un eșec aici nu oprește scrierea Tabelului 1C)
+    await syncOneCRecords(prisma, data, async (records) => {
+      const m = await (await import("./metrology-import")).syncMetrologyFromOneC(records);
+      if (m.created || m.updated) console.log(`[apa-canal-import] verificări metrologice din 1C: ${m.created} noi, ${m.updated} schimbate, ${m.manual} introduse manual (neatinse), ${m.clientsUpdated} plătitori actualizați`);
+    });
     // Lista de contoare (/contoare) se construiește din aceste înregistrări: o reconstruim în fundal.
     await import("./meter-cache").then((m) => m.invalidateMeters()).catch((e) => console.error("[apa-canal-import] nu am putut marca lista de contoare:", e));
   } catch (e) {

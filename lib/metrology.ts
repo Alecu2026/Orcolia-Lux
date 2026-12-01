@@ -34,6 +34,13 @@ export function metrologyDueKey(verifiedKey: string): string {
   return `${y}-${md}`;
 }
 
+/** Invers: data ultimei verificări pentru o scadență dată (scadența − 5 ani; 29 februarie → 28 februarie). 1C trimite scadența („СледующаяПоверка”), aplicația păstrează data verificării. */
+export function metrologyVerifiedKey(dueKey: string): string {
+  const y = Number(dueKey.slice(0, 4)) - METROLOGY_YEARS;
+  const md = dueKey.slice(5);
+  return `${y}-${md === "02-29" ? "02-28" : md}`;
+}
+
 /** Etapa de notificare în care se află scadența: ≤ 10 zile → 10, ≤ 30 → 30, ≤ 60 → 60; altfel (sau expirat) niciuna. */
 export function metrologyStage(days: number): MetrologyStage | null {
   if (days < 0) return null;

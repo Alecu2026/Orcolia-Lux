@@ -158,6 +158,13 @@ function nextK(seen: Map<string, number>, contor: string): number {
   return k;
 }
 
+/** Id-urile stabile ale contoarelor unei înregistrări 1C, în aceeași ordine și cu aceeași regulă ca lista de contoare (folosit la scrierea verificărilor metrologice din 1C). */
+export function meterIdsOf(rec: Pick<RecForMeters, "contPersonal" | "nrContract" | "nume" | "meters" | "readings" | "lines">): { id: string; meter: OneCMeter }[] {
+  const subKey = subscriberKey(rec);
+  const seen = new Map<string, number>();
+  return extractMeters(rec).map((it) => ({ id: meterId(subKey, it.meter.contor, nextK(seen, it.meter.contor)), meter: it.meter }));
+}
+
 function staticFromRecord(rec: RecForMeters, items: ExtractedMeter[]): MeterStatic[] {
   const address = composeAddress(rec);
   const subKey = subscriberKey(rec);

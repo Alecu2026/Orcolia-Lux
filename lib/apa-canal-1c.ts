@@ -75,6 +75,8 @@ export type OneCMeter = {
   perioada: string | null; consumator: string; inn: string; contor: string; dataInstalare: string | null;
   sigiliu: string; dataScoatere: string | null; subAbonat: string; subContract: string; subCont: string;
   subConsumator: string; subContor: string;
+  /** scadența următoarei verificări metrologice, din 1C („СледующаяПоверка”, „YYYY-MM-DD”); lipsă = 1C n-o trimite */
+  urmatoareaVerificare?: string | null;
 };
 export type OneCReading = {
   consumator: string; inn: string; contor: string; sursa: string; citirePrec: number; dataPrec: string | null;
@@ -274,6 +276,7 @@ export function buildOneCRecords(data: OneCRawData, opts: { fixName?: NameFixer 
       subCont: str(m["СубАбонентЛицевойСчет"]),
       subConsumator: str(m["СубПотребительНаименование"]),
       subContor: str(m["СубПрибор"]),
+      urmatoareaVerificare: iso(m["СледующаяПоверка"]),
     }));
     const readings: OneCReading[] = (readByUid.get(uid) ?? []).map((r) => ({
       consumator: str(r["ПодчиненныйПотребительНаименование"]),

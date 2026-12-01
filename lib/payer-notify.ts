@@ -381,8 +381,7 @@ export function callSeconds(text: string): number {
  * (+373): „069123456", „69123456", „+373 69 123 456", „0037369123456". România (+40) doar pentru
  * „07xxxxxxxx" (10 cifre). Orice alt număr trebuie să vină deja cu „+" sau „00".
  */
-export function normalizePhone(raw: string | null | undefined): string | null {
-  if (!raw) return null;
+function normalizeOnePhone(raw: string): string | null {
   const s = raw.trim();
   const plus = s.startsWith("+");
   let d = s.replace(/\D/g, "");
@@ -394,6 +393,32 @@ export function normalizePhone(raw: string | null | undefined): string | null {
     else if (d.length === 10 && d.startsWith("07")) d = "40" + d.slice(1);
   }
   return d.length >= 9 && d.length <= 15 ? `+${d}` : null;
+}
+
+/**
+ * TOATE numerele valide dintr-un câmp de telefon, fără dubluri, în ordinea din câmp. 1C poate trimite mai multe numere în același câmp, separate prin
+ * virgulă, punct și virgulă, bară sau rând nou („069123456, 079654321”); un singur număr se comportă ca înainte.
+ */
+export function phonesOf(raw: string | null | undefined): string[] {
+  if (!raw) return [];
+  const out: string[] = [];
+  for (const part of raw.split(/[,;/|\n\r]+/)) {
+    const p = normalizeOnePhone(part);
+    if (p && !out.includes(p)) out.push(p);
+  }
+  return out;
+}
+
+/** Primul număr valid din câmp (SMS-urile pleacă la el), sau null dacă niciunul nu arată a număr valid. */
+export function normalizePhone(raw: string | null | undefined): string | null {
+  return phonesOf(raw)[0] ?? null;
+}
+
+/** Primul email valid dintr-un câmp (1C poate pune mai multe adrese separate prin virgulă, punct și virgulă sau spațiu), sau null. */
+export function firstEmail(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  for (const part of raw.split(/[,;\s]+/)) if (isEmail(part)) return part.trim().toLowerCase();
+  return null;
 }
 
 export const isEmail = (s: string | null | undefined): s is string =>
