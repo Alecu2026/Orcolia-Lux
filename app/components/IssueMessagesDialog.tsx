@@ -1,17 +1,15 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, useTransition } from "react";
+import { useEffect, useMemo, useState, useTransition } from "react";
 import Link from "next/link";
 import { saveAutoNotifyAction, saveIssueMessagesAction } from "@/app/actions/auto-notify";
 import type { AutoNotifySettings } from "@/lib/auto-notify";
 import { ISSUE_LABELS } from "@/lib/meter-issues";
-import { DEFAULT_ISSUE_MESSAGES, MSG_KEYS, MSG_LIMITS, MSG_STAGES, MSG_TOKENS, renderIssueTemplate, sampleVars, smsSegments, type IssueMessages, type MsgKey, type MsgStage } from "@/lib/issue-messages";
-import { stripLatinDiacritics } from "@/lib/payer-notify";
+import { DEFAULT_ISSUE_MESSAGES, MSG_KEYS, MSG_STAGES, MSG_TOKENS, sampleVars, type IssueMessages, type MsgKey, type MsgStage } from "@/lib/issue-messages";
 import { useT } from "@/lib/i18n/context";
 import { useToast } from "./toast";
 import { IconX } from "./icons";
-
-const fld = "w-full rounded-xl border border-[var(--color-line)] bg-[var(--color-surface-2)] px-3 text-sm outline-none focus:border-brand";
+import MessageFields from "./MessageFields";
 
 /**
  * „Mesaje automate”: textele (SMS, subiect și email) pe care clientul le primește automat înainte de termenul de remediere și când termenul a trecut, pe fiecare tip de neregulă.
@@ -25,6 +23,8 @@ export default function IssueMessagesDialog({
   emailEnabled,
   smsEnabled,
   onClose,
+  settingsLink = true,
+  onSaved,
 }: {
   initial: IssueMessages;
   autoNotify: AutoNotifySettings;
@@ -33,6 +33,10 @@ export default function IssueMessagesDialog({
   emailEnabled: boolean;
   smsEnabled: boolean;
   onClose: () => void;
+  /** Linkul spre Setări (nu apare când fereastra e deschisă chiar de acolo). */
+  settingsLink?: boolean;
+  /** După salvare: regula nouă a canalelor (pornit / email / SMS). */
+  onSaved?: (rule: AutoNotifySettings["issue"]) => void;
 }) {
   const t = useT();
   const toast = useToast();
@@ -42,10 +46,6 @@ export default function IssueMessagesDialog({
   const [key, setKey] = useState<MsgKey>("SEAL");
   const [stage, setStage] = useState<MsgStage>("before");
   const [pending, start] = useTransition();
-  const smsRef = useRef<HTMLTextAreaElement>(null);
-  const subjRef = useRef<HTMLInputElement>(null);
-  const mailRef = useRef<HTMLTextAreaElement>(null);
-  const focused = useRef<"sms" | "subject" | "email">("sms");
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
@@ -56,7 +56,6 @@ export default function IssueMessagesDialog({
   const cur = msgs[key][stage];
   const def = DEFAULT_ISSUE_MESSAGES[key][stage];
   const vars = useMemo(() => sampleVars(key, stage), [key, stage]);
-  const smsText = stripLatinDiacritics(renderIssueTemplate(cur.sms, vars));
   const changed = (k: MsgKey) => MSG_STAGES.some((st) => (["sms", "subject", "email"] as const).some((f) => msgs[k][st][f] !== DEFAULT_ISSUE_MESSAGES[k][st][f]));
   const dirty = JSON.stringify(msgs) !== JSON.stringify(saved) || JSON.stringify(auto) !== JSON.stringify(autoNotify.issue);
   const label = (k: MsgKey) => (k === "MULTI" ? t("Mai multe nereguli (mesaj comun)") : t(ISSUE_LABELS[k]));
@@ -64,21 +63,11 @@ export default function IssueMessagesDialog({
 
   const setField = (f: "sms" | "subject" | "email", v: string) => setMsgs((m) => ({ ...m, [key]: { ...m[key], [stage]: { ...m[key][stage], [f]: v } } }));
 
-  function insertToken(tok: string) {
-    const f = focused.current;
-    const el = f === "sms" ? smsRef.current : f === "subject" ? subjRef.current : mailRef.current;
-    if (!el) return;
-    const a = el.selectionStart ?? el.value.length;
-    const b = el.selectionEnd ?? a;
-    const v = `${el.value.slice(0, a)}{${tok}}${el.value.slice(b)}`;
-    setField(f, v);
-    requestAnimationFrame(() => { el.focus(); el.setSelectionRange(a + tok.length + 2, a + tok.length + 2); });
-  }
-
   function save() {
     start(async () => {
       const r1 = await saveAutoNotifyAction({ ...autoNotify, issue: auto });
       if (r1.error) return toast.error(t(r1.error));
+      onSaved?.(auto);
       const r2 = await saveIssueMessagesAction(msgs);
       if (r2.error) return toast.error(t(r2.error));
       setSaved(msgs);
@@ -115,7 +104,7 @@ export default function IssueMessagesDialog({
           {auto.enabled && !auto.email && !auto.sms && <span className="text-xs text-st-progress">⚠ {t("Niciun canal bifat: clientul nu primește nimic, personalul vede „de contactat personal”.")}</span>}
           {!smsEnabled && auto.sms && <span className="text-xs text-st-progress">⚠ {t("SMS-ul nu este configurat pe server.")}</span>}
           {!emailEnabled && auto.email && <span className="text-xs text-st-progress">⚠ {t("Emailul nu este configurat pe server (SMTP).")}</span>}
-          {canEdit && <Link href="/settings?tab=workflow" className="ml-auto text-xs font-semibold text-brand hover:underline">{t("Contract și verificare metrologică → Setări")}</Link>}
+          {canEdit && settingsLink && <Link href="/settings?tab=messages" className="ml-auto text-xs font-semibold text-brand hover:underline">{t("Contract și verificare metrologică → Setări")}</Link>}
         </div>
 
         <div className="grid min-h-0 flex-1 grid-cols-1 overflow-hidden md:grid-cols-[14rem_1fr]">
@@ -144,40 +133,14 @@ export default function IssueMessagesDialog({
               )}
             </div>
 
-            {canEdit && (
-              <div className="mb-3 flex flex-wrap items-center gap-1" data-tokens="">
-                <span className="text-xs text-ink-soft">{t("Inserează:")}</span>
-                {tokens.map((x) => (
-                  <button key={x.key} type="button" onClick={() => insertToken(x.key)} title={t(x.label)} className="tap h-6 cursor-pointer rounded-md border border-[var(--color-line)] px-1.5 font-mono text-[11px] hover:bg-brand-soft">{`{${x.key}}`}</button>
-                ))}
-              </div>
-            )}
-
-            {/* SMS */}
-            <label className="mb-1 block text-xs font-semibold text-ink-soft" htmlFor="im-sms">{t("SMS")}</label>
-            <textarea id="im-sms" name="sms" ref={smsRef} value={cur.sms} rows={3} maxLength={MSG_LIMITS.sms} disabled={!canEdit} onFocus={() => (focused.current = "sms")} onChange={(e) => setField("sms", e.target.value)} className={`${fld} py-2`} />
-            <div className="mt-1 rounded-lg border border-dashed border-[var(--color-line)] bg-[var(--color-surface-2)]/40 px-3 py-2 text-sm" data-sms-preview="">
-              <p className="whitespace-pre-wrap break-words">{smsText || "—"}</p>
-              <p className="mt-1 text-[11px] text-ink-soft">{t("Așa ajunge la client (fără diacritice, cu date de exemplu).")} · {smsText.length} {t("caractere")} · {smsSegments(smsText.length)} {t("SMS")}</p>
-            </div>
-
-            {/* email */}
-            <label className="mb-1 mt-4 block text-xs font-semibold text-ink-soft" htmlFor="im-subj">{t("Email: subiect")}</label>
-            <input id="im-subj" name="subject" ref={subjRef} value={cur.subject} maxLength={MSG_LIMITS.subject} disabled={!canEdit} onFocus={() => (focused.current = "subject")} onChange={(e) => setField("subject", e.target.value)} className={`${fld} h-10`} />
-            <label className="mb-1 mt-3 block text-xs font-semibold text-ink-soft" htmlFor="im-mail">{t("Email: mesaj")}</label>
-            <textarea id="im-mail" name="email" ref={mailRef} value={cur.email} rows={9} maxLength={MSG_LIMITS.email} disabled={!canEdit} onFocus={() => (focused.current = "email")} onChange={(e) => setField("email", e.target.value)} className={`${fld} py-2 font-mono text-[13px]`} />
-            <details className="mt-1 rounded-lg border border-dashed border-[var(--color-line)] bg-[var(--color-surface-2)]/40 px-3 py-2 text-sm" data-mail-preview="">
-              <summary className="cursor-pointer text-xs font-semibold text-brand">{t("Previzualizare email")}</summary>
-              <p className="mt-1 font-semibold">{renderIssueTemplate(cur.subject, vars)}</p>
-              <p className="mt-1 whitespace-pre-wrap break-words text-[13px]">{renderIssueTemplate(cur.email, vars)}</p>
-            </details>
+            <MessageFields value={cur} tokens={tokens} vars={vars} canEdit={canEdit} onChange={setField} />
           </div>
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--color-line)] p-3">
           <span className="text-xs text-ink-soft">
             {isSuper && <Link href="/admin/jurnal-notificari" className="font-semibold text-brand hover:underline">{t("Mesajele trimise → Jurnalul de notificări")}</Link>}
-            {!canEdit && t("Doar administratorii pot modifica mesajele.")}
+            {!canEdit && t("Nu ai dreptul să modifici mesajele automate.")}
           </span>
           <div className="flex gap-2">
             <button type="button" onClick={onClose} className="tap h-10 cursor-pointer rounded-xl border border-[var(--color-line)] px-4 text-sm hover:bg-[var(--color-surface-2)]">{canEdit ? t("Anulează") : t("Închide")}</button>

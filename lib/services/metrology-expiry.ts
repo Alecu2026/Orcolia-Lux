@@ -5,16 +5,15 @@ import { env } from "../env";
 import { sendPayerNotificationEmail } from "../email";
 import { sendSms } from "../sms";
 import { withDeliveryMeta } from "../delivery-log";
-import { getQuietHoursSettings } from "../queries/company";
-import { isQuietTime } from "../quiet-hours";
 import { addDaysToKey, DEFAULT_TZ, todayKey } from "../date";
-import { isEmail, normalizePhone, stripLatinDiacritics } from "../payer-notify";
+import { isEmail, normalizePhone } from "../payer-notify";
+import { metrologyVars, renderPayerMessage } from "../payer-messages";
 import { can } from "../permissions";
 import { METROLOGY_STAGES, METROLOGY_YEARS, metrologyDate, metrologyDueKey, metrologyKey, metrologyStage, metrologyStageKey, daysUntil, type MetrologyStage } from "../metrology";
 import { filteredAdminRecipients, notifyUsers } from "./notifications";
 import { getMeterSnap } from "./meter-cache";
 import { recomputeAllMetrology } from "./metrology-admin";
-import { autoChannels } from "./auto-notify";
+import { autoChannels, canSendAutoNow, getPayerMessages } from "./auto-notify";
 
 /**
  * Notificările de expirare a verificării metrologice (data ultimei verificări o introduce personalul, per contor; scadența = + 5 ani): cu 60, 30 și 10 zile înainte, atât către
@@ -24,34 +23,9 @@ import { autoChannels } from "./auto-notify";
  * trimite în orele de liniște; contoarele scoase din uz nu se anunță. Dacă data se introduce când mai sunt ≤ 10 zile, pleacă doar etapa de 10 zile.
  */
 
-const ro = (s: string) => stripLatinDiacritics(s);
 const fmt = (key: string) => key.split("-").reverse().join(".");
-const whenRo = (d: number) => (d <= 0 ? "astăzi" : d === 1 ? "mâine" : `peste ${d} zile`);
-const whenRu = (d: number) => (d <= 0 ? "сегодня" : d === 1 ? "завтра" : `через ${d} дн.`);
 
 type MeterDue = { meterId: string; contor: string; key: string; days: number };
-
-/** Mesajul către plătitor: email în română și rusă (clienții vorbesc ambele), SMS scurt în română, fără diacritice. */
-export function metrologyMessages(name: string, meters: { contor: string; key: string }[], days: number, company: string) {
-  const co = company || "Apă-Canal";
-  const many = meters.length > 1;
-  const listRo = meters.map((m) => `• contor nr. ${m.contor} — ${fmt(m.key)}`).join("\n");
-  const listRu = meters.map((m) => `• счётчик № ${m.contor} — ${fmt(m.key)}`).join("\n");
-  const first = meters[0];
-  return {
-    subject: `Verificarea metrologică a contorului expiră ${whenRo(days)} / Срок метрологической поверки счётчика истекает ${whenRu(days)}`,
-    emailBody:
-      `Stimate(ă) ${name},\n\nVă informăm că verificarea metrologică ${many ? "a contoarelor dumneavoastră expiră" : `a contorului nr. ${first.contor} expiră`} (${whenRo(days)}):\n${listRo}\n\n` +
-      `Verificarea metrologică se repetă la fiecare ${METROLOGY_YEARS} ani. Vă rugăm să ne contactați din timp, pentru a programa verificarea.\n\nCu respect,\n${co}\n\n— — —\n\n` +
-      `Уважаемый(ая) ${name},\n\nСообщаем, что срок метрологической поверки ${many ? "ваших счётчиков истекает" : `вашего счётчика № ${first.contor} истекает`} (${whenRu(days)}):\n${listRu}\n\n` +
-      `Метрологическая поверка проводится каждые ${METROLOGY_YEARS} лет. Пожалуйста, свяжитесь с нами заблаговременно, чтобы назначить поверку.\n\nС уважением,\n${co}`,
-    sms: ro(
-      many
-        ? `${co}: verificarea metrologica a ${meters.length} contoare expira in curand (cel mai devreme ${fmt(first.key)}). Contactati-ne pentru programare.`
-        : `${co}: verificarea metrologica a contorului ${first.contor} expira la ${fmt(first.key)} (${whenRo(days)}). Contactati-ne pentru programare.`,
-    ),
-  };
-}
 
 let lastRun = 0;
 let lastRecompute = 0;
@@ -117,8 +91,8 @@ export async function checkMetrologyExpiry(opts: { force?: boolean } = {}): Prom
     due.push({ id: c.id, meterId: c.meterId, contor: c.contor, key, days, clientId: row.clientId ?? c.clientId, verifiedKey, stage });
   }
   if (due.length === 0) return { due: 0, notified: 0 };
-  // orele de liniște: nu trimitem acum; nimic nu e revendicat, deci se reia la următoarea verificare
-  if (isQuietTime(now, await getQuietHoursSettings())) return { due: due.length, notified: 0 };
+  // în afara intervalului de trimitere din Setări (sau în orele de liniște) nu trimitem; nimic nu e revendicat, deci se reia la următoarea verificare
+  if (!(await canSendAutoNow(now))) return { due: due.length, notified: 0 };
 
   // revendicare atomică, pe contor: doar cine adaugă etapa (încă lipsă, pe aceeași dată de verificare) trimite
   const claimed: typeof due = [];
@@ -154,6 +128,7 @@ export async function checkMetrologyExpiry(opts: { force?: boolean } = {}): Prom
   const company = (await prisma.companySettings.findUnique({ where: { singleton: "main" }, select: { companyName: true } }))?.companyName ?? "";
 
   const chan = await autoChannels("metrology"); // din Setări: pornit / oprit, email, SMS
+  const messages = await getPayerMessages(); // textele din Setări → Mesaje automate
   const sent: Sent[] = [];
   const logs: { campaignId: string; clientId: string; clientName: string; channel: string; to: string; status: string; error: string | null; subject: string | null; body: string; userName: string }[] = [];
 
@@ -163,7 +138,8 @@ export async function checkMetrologyExpiry(opts: { force?: boolean } = {}): Prom
     const res: Sent = { group: { ...g, meters: sortedMeters }, name: client?.name ?? sortedMeters[0].contor, email: "none", sms: "none" };
     if (client) {
       const days = Math.min(...sortedMeters.map((m) => m.days));
-      const msg = metrologyMessages(client.name, sortedMeters, days, company);
+      const { key: msgKey, vars } = metrologyVars(client.name, company, sortedMeters, days);
+      const msg = renderPayerMessage(messages[msgKey], vars);
       const campaignId = `metrology-${g.stage}-${today}`;
       const base = { campaignId, clientId: client.id, clientName: client.name, userName: "Automat · verificare metrologică" };
       const dmeta = { kind: "payer.metrology", campaignId, toClientId: client.id, toName: client.name, objectType: "client", objectId: client.id };

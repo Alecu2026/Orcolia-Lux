@@ -5,7 +5,19 @@ export const AUTO_NOTIFY_KINDS = ["contract", "metrology", "issue"] as const;
 export type AutoNotifyKind = (typeof AUTO_NOTIFY_KINDS)[number];
 
 export type AutoNotifyRule = { enabled: boolean; email: boolean; sms: boolean };
-export type AutoNotifySettings = Record<AutoNotifyKind, AutoNotifyRule>;
+/** Intervalul orar („HH:MM”, ora Moldovei) în care pleacă aceste mesaje; ce devine scadent în afara lui așteaptă următorul interval. */
+export type SendWindow = { from: string; to: string };
+export type AutoNotifySettings = Record<AutoNotifyKind, AutoNotifyRule> & { window: SendWindow };
+
+export const DEFAULT_SEND_WINDOW: SendWindow = { from: "08:00", to: "20:00" };
+
+const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+/** Ambele ore valide și începutul înaintea sfârșitului. */
+export function isValidSendWindow(w: unknown): w is SendWindow {
+  const x = w as Partial<SendWindow> | null | undefined;
+  return !!x && typeof x.from === "string" && typeof x.to === "string" && HHMM.test(x.from) && HHMM.test(x.to) && x.from < x.to;
+}
 
 export const AUTO_NOTIFY_LABELS: Record<AutoNotifyKind, { title: string; desc: string }> = {
   contract: { title: "Expirarea contractului", desc: "Cu 30 și 10 zile înainte de data de expirare a contractului." },
@@ -17,6 +29,7 @@ export const DEFAULT_AUTO_NOTIFY: AutoNotifySettings = {
   contract: { enabled: true, email: true, sms: true },
   metrology: { enabled: true, email: true, sms: true },
   issue: { enabled: true, email: true, sms: true },
+  window: DEFAULT_SEND_WINDOW,
 };
 
 /** Setările din JSON aduse la forma validă; ce lipsește sau e invalid revine la valoarea implicită. */
@@ -32,6 +45,7 @@ export function sanitizeAutoNotify(raw: unknown): AutoNotifySettings {
       sms: typeof r.sms === "boolean" ? r.sms : d.sms,
     };
   }
+  out.window = isValidSendWindow(src.window) ? { from: src.window.from, to: src.window.to } : { ...DEFAULT_SEND_WINDOW };
   return out;
 }
 

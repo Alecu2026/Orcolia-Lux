@@ -5,8 +5,6 @@ import { env } from "../env";
 import { sendPayerNotificationEmail } from "../email";
 import { sendSms } from "../sms";
 import { withDeliveryMeta } from "../delivery-log";
-import { getQuietHoursSettings } from "../queries/company";
-import { isQuietTime } from "../quiet-hours";
 import { addDaysToKey, DEFAULT_TZ, todayKey } from "../date";
 import { isEmail, normalizePhone, stripLatinDiacritics } from "../payer-notify";
 import { can } from "../permissions";
@@ -15,7 +13,7 @@ import { ISSUE_LABELS, isIssueKind, type IssueKind } from "../meter-issues";
 import { issueMessageVars, renderIssueTemplate } from "../issue-messages";
 import { filteredAdminRecipients, notifyUsers } from "./notifications";
 import { getMeterSnap } from "./meter-cache";
-import { autoChannels, getIssueMessages } from "./auto-notify";
+import { autoChannels, canSendAutoNow, getIssueMessages } from "./auto-notify";
 import { recomputeAllClientIssues } from "./meter-issues";
 
 /**
@@ -69,7 +67,7 @@ export async function checkMeterIssueDeadlines(opts: { force?: boolean } = {}): 
     due.push({ id: r.id, meterId: r.meterId, contor: r.contor, kind: isIssueKind(r.kind) ? r.kind : "OTHER", responsible: r.responsible, teamId: r.teamId, key, days, stage, clientId: m?.clientId ?? null, name: m?.name ?? "—", sk });
   }
   if (due.length === 0) return { due: 0, notified: 0 };
-  if (isQuietTime(now, await getQuietHoursSettings())) return { due: due.length, notified: 0 };
+  if (!(await canSendAutoNow(now))) return { due: due.length, notified: 0 };
 
   // revendicare atomică, pe neregulă: doar cine adaugă etapa (încă lipsă, pe același termen) trimite
   const claimed: Claimed[] = [];

@@ -29,9 +29,9 @@ export default async function MeterIssuesPage({ searchParams }: { searchParams: 
   // implicit: doar neregulile secției lui (dacă are secție și vede toate neregulile); le poate schimba din filtrul „Secția”
   const filters = !parsed.team && access.all && access.teamIds.length > 0 ? { ...parsed, team: "mine" } : parsed;
   const perPage = normalizePerPageClient(sp.perPage ?? jar.get(ISSUES_PP_COOKIE)?.value);
-  const isAdmin = can(user, "admin");
-  // mesajele și canalele automate sunt setări de administrator: se citesc (și se trimit în pagină) doar pentru ei
-  const [rows, teams, messages, autoNotify] = await timed("nereguli/lista", Promise.all([listIssueRegister(), teamNameMap(), isAdmin ? getIssueMessages() : Promise.resolve(null), isAdmin ? getAutoNotify() : Promise.resolve(null)]));
+  const canMessages = can(user, "messages.manage");
+  // mesajele și canalele automate cer dreptul „Mesaje automate”: se citesc (și se trimit în pagină) doar pentru cine îl are
+  const [rows, teams, messages, autoNotify] = await timed("nereguli/lista", Promise.all([listIssueRegister(), teamNameMap(), canMessages ? getIssueMessages() : Promise.resolve(null), canMessages ? getAutoNotify() : Promise.resolve(null)]));
   return (
     <MeterIssuesRegister
       initialRows={visibleIssues(rows, access)}
@@ -44,7 +44,7 @@ export default async function MeterIssuesPage({ searchParams }: { searchParams: 
       canTicket={can(user, "tasks.create")}
       messages={messages}
       autoNotify={autoNotify}
-      canEditMessages={isAdmin}
+      canEditMessages={canMessages}
       isSuper={isSuper(user)}
       emailEnabled={env.smtp.enabled}
       smsEnabled={env.sms.enabled}

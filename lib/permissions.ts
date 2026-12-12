@@ -57,6 +57,8 @@ export type PermissionKey =
   | "meters.manage"
   // Doar registrul „Nereguli contoare” (vizualizare, rezolvare, editare) — fără rutele de citire și planificat vs citit; implicit pe secția utilizatorului
   | "meters.issues"
+  // Mesajele automate către plătitori (contract, verificare metrologică, termen neregulă): pornit / oprit, canale, texte
+  | "messages.manage"
   // PBX / apeluri
   | "pbx.view"
   | "pbx.manage"
@@ -160,6 +162,7 @@ export const PERMISSION_GROUPS: {
       { key: "payers.edit", label: "Editare (date, notițe)" },
       { key: "payers.notify", label: "Notificări (trimitere SMS/email/apel, șabloane)" },
       { key: "payers.delete", label: "Ștergere" },
+      { key: "messages.manage", label: "Mesaje automate către plătitori (pornire / oprire, canale și texte) — Setări → Mesaje automate" },
       { key: "meters.read", label: "Citiri contoare (introducere index lunar, locație, poză) — pagina Citiri teren" },
       { key: "meters.manage", label: "Rute de citire, planificat vs citit pe cititor, nereguli contoare (administrare)" },
       { key: "meters.issues", label: "Doar „Nereguli contoare” (vizualizare, rezolvare, editare; implicit doar secția lui, cu posibilitatea de a alege și alte secții)" },

@@ -3,13 +3,12 @@ import { cache } from "react";
 import { prisma } from "../prisma";
 import { DEMO } from "../demo";
 import type { QuietHoursConfig } from "../quiet-hours";
-import { sanitizeAutoNotify } from "../auto-notify";
 import { sanitizeIssueRules } from "../meter-issues";
 import { parseStatusConfigs } from "../ticket-status-config";
 import { AUTOCLOSE_DEFAULT_HOURS, cleanAutoCloseHours } from "../ticket-autoclose";
 
 /**
- * Setările de administrare din pagina Setări, citite DINTR-O SINGURĂ interogare (înainte: orele de somn, închiderea automată, notificările automate, regulile neregulilor și
+ * Setările de administrare din pagina Setări, citite DINTR-O SINGURĂ interogare (înainte: orele de somn, închiderea automată, regulile neregulilor și
  * statusurile cereri își făceau fiecare câte una pe același rând). Cache per cerere. Se apelează doar pentru administratori — un utilizator obișnuit nu primește aceste date.
  */
 export const getAdminSettings = cache(async () => {
@@ -24,7 +23,6 @@ export const getAdminSettings = cache(async () => {
           quietHoursTz: true,
           emailTicketAutoCloseEnabled: true,
           emailTicketAutoCloseHours: true,
-          autoNotify: true,
           meterIssueRules: true,
           ticketStatusConfig: true,
         },
@@ -38,7 +36,6 @@ export const getAdminSettings = cache(async () => {
   return {
     quietHours,
     autoClose: { enabled: row?.emailTicketAutoCloseEnabled ?? true, hours: cleanAutoCloseHours(row?.emailTicketAutoCloseHours) ?? AUTOCLOSE_DEFAULT_HOURS },
-    autoNotify: sanitizeAutoNotify(row?.autoNotify),
     issueRules: sanitizeIssueRules(row?.meterIssueRules),
     statusConfigs: parseStatusConfigs(row?.ticketStatusConfig),
   };

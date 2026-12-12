@@ -595,6 +595,9 @@ model CompanySettings {
   // Mesajele automate către clienți pentru termenele neregulilor (SMS, subiect, email — pe tip și etapă), modificate din „Nereguli contoare”; lipsă = textele implicite.
   issueMessages Json?
 
+  // Mesajele automate către plătitori pentru expirarea contractului și verificarea metrologică (SMS, subiect, email), modificate din Setări → „Mesaje automate”; lipsă = textele implicite.
+  payerMessages Json?
+
   // --- Letterhead pentru facturile de tip „Apă-Canal" (editabil, altfel identic cu modelul primit) ---
   // Logo dedicat (separat de logo-ul principal al firmei) — folosit doar pe facturile Apă-Canal.
   apaCanalLogo        String?

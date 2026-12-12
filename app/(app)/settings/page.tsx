@@ -14,6 +14,7 @@ import QuietHoursForm from "@/app/components/QuietHoursForm";
 import EmailTicketAutoCloseForm from "@/app/components/EmailTicketAutoCloseForm";
 import MeterIssueRulesForm from "@/app/components/MeterIssueRulesForm";
 import AutoNotifyForm from "@/app/components/AutoNotifyForm";
+import { getAutoNotify, getIssueMessages, getPayerMessages } from "@/lib/services/auto-notify";
 import PushToggle from "@/app/components/PushToggle";
 import InstallAppCard from "@/app/components/InstallAppCard";
 import BottomNavSettings from "@/app/components/BottomNavSettings";
@@ -29,25 +30,26 @@ import { getT } from "@/lib/i18n/server-t";
 
 export const dynamic = "force-dynamic";
 
-type Tab = "me" | "security" | "company" | "workflow";
+type Tab = "me" | "security" | "company" | "workflow" | "messages";
 
 /**
  * Setări. Un utilizator obișnuit vede DOAR setările lui (profil, preferințe, notificări push, butoanele rapide, Telegram). Administratorii (rolul Administrator sau permisiunea „admin”)
- * au și filele „Companie” și „Cereri și notificări”. Fiecare filă își citește datele doar când e deschisă, iar datele de administrare nu sunt trimise deloc unui utilizator obișnuit
+ * au și filele „Companie” și „Cereri și notificări”. Fila „Mesaje automate” apare cui are dreptul cu același nume. Fiecare filă își citește datele doar când e deschisă, iar datele de administrare nu sunt trimise deloc unui utilizator obișnuit
  * (nici ca formular doar de citit): nu apar în pagină, în HTML sau în răspunsul serverului.
  */
 export default async function SettingsPage({ searchParams }: { searchParams: Promise<Record<string, string | undefined>> }) {
   const t = await getT();
   const user = await requireUser();
   const isAdmin = can(user, "admin");
+  const canMessages = can(user, "messages.manage");
   const sp = await searchParams;
-  const tab: Tab = sp.tab === "security" ? "security" : isAdmin && (sp.tab === "company" || sp.tab === "workflow") ? sp.tab : "me";
+  const tab: Tab = sp.tab === "security" ? "security" : canMessages && sp.tab === "messages" ? "messages" : isAdmin && (sp.tab === "company" || sp.tab === "workflow") ? sp.tab : "me";
 
   return (
     <div className="mx-auto flex max-w-2xl flex-col gap-5">
       {(
         <nav role="tablist" aria-label={t("Setări")} className="flex gap-1 overflow-x-auto rounded-xl border border-[var(--color-line)] bg-[var(--color-surface)] p-1 text-sm" data-settings-tabs="">
-          {([["me", "Contul meu", "/settings"], ["security", "Securitate", "/settings?tab=security"], ...(isAdmin ? ([["company", "Companie", "/settings?tab=company"], ["workflow", "Cereri și notificări", "/settings?tab=workflow"]] as const) : [])] as const).map(([k, label, href]) => (
+          {([["me", "Contul meu", "/settings"], ["security", "Securitate", "/settings?tab=security"], ...(isAdmin ? ([["company", "Companie", "/settings?tab=company"], ["workflow", "Cereri și notificări", "/settings?tab=workflow"]] as const) : []), ...(canMessages ? ([["messages", "Mesaje automate", "/settings?tab=messages"]] as const) : [])] as const).map(([k, label, href]) => (
             <Link key={k} href={href} role="tab" aria-selected={tab === k} data-tab={k} className={`tap shrink-0 rounded-lg px-3 py-1.5 font-medium ${tab === k ? "bg-brand text-white" : "text-ink-soft hover:bg-[var(--color-surface-2)]"}`}>
               {t(label)}
             </Link>
@@ -58,6 +60,7 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
       {tab === "security" && <SecurityTab user={user} />}
       {tab === "company" && <CompanyTab user={user} />}
       {tab === "workflow" && <WorkflowTab user={user} />}
+      {tab === "messages" && <MessagesTab user={user} />}
     </div>
   );
 }
@@ -134,7 +137,7 @@ async function CompanyTab({ user }: { user: CurrentUser }) {
   );
 }
 
-/** Statusurile cererilor, închiderea automată, notificările automate către clienți și regulile neregulilor — doar administratori. */
+/** Statusurile cererilor, închiderea automată și regulile neregulilor — doar administratori. */
 async function WorkflowTab({ user }: { user: CurrentUser }) {
   const t = await getT();
   void user;
@@ -149,8 +152,13 @@ async function WorkflowTab({ user }: { user: CurrentUser }) {
         <TicketStatusConfigEditor initial={admin.statusConfigs} />
       </div>
       <EmailTicketAutoCloseForm enabled={admin.autoClose.enabled} hours={admin.autoClose.hours} canEdit />
-      <AutoNotifyForm initial={admin.autoNotify} canEdit emailEnabled={env.smtp.enabled} smsEnabled={env.sms.enabled} />
       <MeterIssueRulesForm initial={admin.issueRules} teams={[...teamMap].map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name, "ro"))} canEdit />
     </>
   );
+}
+
+/** Mesajele automate către plătitori: pornit / oprit, canale și texte — cine are dreptul „Mesaje automate”. */
+async function MessagesTab({ user }: { user: CurrentUser }) {
+  const [autoNotify, payerMessages, issueMessages] = await Promise.all([getAutoNotify(), getPayerMessages(), getIssueMessages()]);
+  return <AutoNotifyForm initial={autoNotify} payerMessages={payerMessages} issueMessages={issueMessages} isSuper={isSuper(user)} emailEnabled={env.smtp.enabled} smsEnabled={env.sms.enabled} />;
 }

@@ -51,7 +51,7 @@ export default function MeterIssuesRegister({
   /** Vede doar neregulile secțiilor lui (`ownTeamIds`) — nu are „Plătitori – Vizualizare”; nu primește linkuri către fișele contoarelor / plătitorilor. */
   restricted?: boolean;
   ownTeamIds?: string[];
-  /** Doar administratorii primesc mesajele și canalele automate (setări de administrator); altfel null și butonul „Mesaje automate” nu apare. */
+  /** Doar cine are dreptul „Mesaje automate” primește mesajele și canalele; altfel null și butonul „Mesaje automate” nu apare. */
   messages: IssueMessages | null;
   autoNotify: AutoNotifySettings | null;
   canEditMessages: boolean;
