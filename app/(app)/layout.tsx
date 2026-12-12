@@ -1,6 +1,7 @@
 import { requireUser, isSuper } from "@/lib/dal";
 import { can } from "@/lib/permissions";
 import { canEditManual } from "@/lib/manual-editor";
+import { canUseSearchLab } from "@/lib/search-lab/access";
 import { isManualPublished } from "@/lib/services/manual-state";
 import { DEMO } from "@/lib/demo";
 import { unreadCount } from "@/lib/queries/notifications";
@@ -59,6 +60,8 @@ export default async function AppLayout({
     "manual.view": canEditManual(user.email) || (manualPublished && can(user, "manual.view")),
     "users.impersonate": can(user, "users.impersonate") && !user.impersonation,
     "audit.view": isSuper(user),
+    // „Laborator căutare”: doar contul din lib/search-lab/access.ts, nu și în simulare de login (altfel un administrator ar „deveni” acel cont)
+    "searchLab.view": canUseSearchLab(user.email) && !user.impersonation,
   };
 
   return (

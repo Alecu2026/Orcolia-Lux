@@ -29,6 +29,7 @@
     telegram: "Telegram",
     settings: "Setări",
     impersonate: "Simulare login",
+    searchLab: "Laborator căutare",
   },
   common: {
     save: "Salvează",

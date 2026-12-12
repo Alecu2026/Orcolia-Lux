@@ -77,7 +77,7 @@ async function MyTab({ user }: { user: CurrentUser }) {
       <PushToggle />
       <BottomNavSettings
         // paginile la care utilizatorul are acces (aceleași reguli ca meniul)
-        available={NAV_META.filter((n) => !n.perm || (n.perm === "audit.view" ? isSuper(user) : can(user, n.perm as never))).map((n) => ({ href: n.href, labelKey: n.labelKey }))}
+        available={NAV_META.filter((n) => n.perm !== "searchLab.view" && (!n.perm || (n.perm === "audit.view" ? isSuper(user) : can(user, n.perm as never)))).map((n) => ({ href: n.href, labelKey: n.labelKey }))}
         selected={sanitizeBottomNav(user.bottomNav)}
       />
       <Link href="/telegram" className="card tap flex items-center justify-between p-5 hover:border-brand">

@@ -31,6 +31,7 @@ const ru: Messages = {
     telegram: "Telegram",
     settings: "Настройки",
     impersonate: "Вход от имени",
+    searchLab: "Лаборатория поиска",
   },
   common: {
     save: "Сохранить",

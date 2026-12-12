@@ -32,6 +32,8 @@ export const NAV_META: NavMeta[] = [
   { href: "/antene", labelKey: "antennas", perm: "audit.view" },
   { href: "/contract", labelKey: "tender", perm: "users.manage" },
   { href: "/manual", labelKey: "manual", perm: "manual.view" },
+  // doar contul din lib/search-lab/access.ts („searchLab.view” se calculează în app/(app)/layout.tsx, nu e o permisiune obișnuită)
+  { href: "/laborator-cautare", labelKey: "searchLab", perm: "searchLab.view" },
   { href: "/telegram", labelKey: "telegram" },
   { href: "/settings", labelKey: "settings" },
 ];

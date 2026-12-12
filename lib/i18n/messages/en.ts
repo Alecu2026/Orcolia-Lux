@@ -31,6 +31,7 @@ const en: Messages = {
     telegram: "Telegram",
     settings: "Settings",
     impersonate: "Login simulation",
+    searchLab: "Search lab",
   },
   common: {
     save: "Save",
