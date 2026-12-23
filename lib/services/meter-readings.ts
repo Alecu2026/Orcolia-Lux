@@ -7,7 +7,7 @@ import { logAudit } from "./audit";
 import { listRoutes } from "./meter-route-data";
 import { getMeterDetail } from "../queries/meters";
 import { invalidatePortalClient } from "../portal-cache";
-import { isEstimatedSource, lastRealReading } from "../meters";
+import { healPrevValue, isEstimatedSource, lastRealReading } from "../meters";
 import { queueReadingVerification } from "./reading-verify";
 import { getLorawanMap } from "./lorawan-map";
 import { scadaGeoLookup } from "./scada-meters";
@@ -102,7 +102,11 @@ export async function getMeterAverage(meterId: string, exceptPeriod: string = cu
 export async function listMeterReadings(meterId: string, limit = 36): Promise<ReadingDto[]> {
   if (DEMO) return [];
   const rows = await prisma.meterReading.findMany({ where: { meterId }, orderBy: { period: "desc" }, take: limit });
-  return rows.map(toReadingDto);
+  const list = rows.map(toReadingDto);
+  // citiri salvate înainte de reparație cu „index anterior 0” (un 0 din 1C): consumul ar ieși egal cu tot indexul — se recalculează la afișare, fără să se scrie în baza de date
+  if (!list.some((r) => r.prevValue === 0 && r.value > 0)) return list;
+  const detail = await getMeterDetail(meterId, { historyLimit: 60 }).catch(() => null);
+  return list.map((r) => ({ ...r, prevValue: healPrevValue(r, detail?.history ?? [], list.filter((x) => x.id !== r.id)) }));
 }
 
 /**

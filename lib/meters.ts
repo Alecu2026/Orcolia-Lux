@@ -348,6 +348,28 @@ export function lastRealReading(history: { curr: number | null; currDate: string
   return best;
 }
 
+/**
+ * Indexul anterior corect pentru o citire din teren salvată cu „index anterior 0” (înainte de reparație, un 0 din 1C ținea locul indexului): ultima citire REALĂ dinaintea zilei citirii,
+ * din istoricul 1C sau din citirile din teren mai vechi. Fără una (sau dacă ar ieși mai mare decât indexul citit) rămâne valoarea salvată. Doar pentru afișare — nu scrie nimic.
+ */
+export function healPrevValue(
+  r: { value: number; readAt: string; prevValue: number | null },
+  history: { curr: number | null; currDate: string | null; docDate: string | null; sursa: string | null }[],
+  field: { value: number; readAt: string }[],
+): number | null {
+  if (r.prevValue !== 0 || !(r.value > 0)) return r.prevValue;
+  const day = r.readAt.slice(0, 10);
+  let best: { value: number; date: string } | null = null;
+  const take = (value: number, date: string | null) => {
+    if (!date || date >= day || !(value > 0)) return;
+    if (!best || date > best.date) best = { value, date };
+  };
+  for (const h of history) if (h.curr != null && !isEstimatedSource(h.sursa)) take(h.curr, h.currDate ?? h.docDate);
+  for (const f of field) take(f.value, f.readAt.slice(0, 10));
+  const b = best as { value: number; date: string } | null;
+  return b && b.value <= r.value ? b.value : r.prevValue;
+}
+
 /** O singură trecere cu comparații pe câmpuri pre-calculate: milisecunde la ~25.000 de rânduri. */
 export function filterMeters(allRows: MeterRow[], f: MeterFilters, act?: ActivityView | null): MeterRow[] {
   const tokens = f.q.trim().toLowerCase().split(/\s+/).filter(Boolean).slice(0, 6);
