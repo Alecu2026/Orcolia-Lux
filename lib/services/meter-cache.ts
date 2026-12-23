@@ -47,7 +47,8 @@ const REBUILD_DELAY_MS = 2_000;
 
 // v2: id-uri stabile ale contoarelor (cheie abonat~nr. contor~k) — rândurile salvate cu v1 se ignoră și lista se reconstruiește
 // v3: abonații fără factura lunii (contoarele noi din 1C) — o listă salvată cu formatul vechi se reface singură la prima citire după deploy
-type StaticArtifact = { v: 3; at: number; rows: MeterStatic[] };
+// v4: ultimul index din 1C nu mai e 0 la o lună fără citire (se ia indexul anterior, vezi `lastKnownIndex`)
+type StaticArtifact = { v: 4; at: number; rows: MeterStatic[] };
 type StaticSnap = { version: string; builtAt: number; rows: MeterStatic[] };
 
 let sl1: StaticSnap | null = null;
@@ -67,7 +68,7 @@ async function loadStaticFromDb(): Promise<StaticSnap | null> {
   if (!row) return null;
   try {
     const art = JSON.parse(gunzipSync(Buffer.from(row.gz)).toString("utf8")) as StaticArtifact;
-    if (art.v !== 3 || !Array.isArray(art.rows)) return null;
+    if (art.v !== 4 || !Array.isArray(art.rows)) return null;
     return { version: row.version, builtAt: art.at, rows: art.rows };
   } catch (e) {
     console.error("[meter-cache] rândul din baza de date e ilizibil, îl reconstruiesc:", e);
@@ -82,7 +83,7 @@ export function rebuildMeterStatic(reason = "manual"): Promise<StaticSnap> {
     const t0 = Date.now();
     const startedAt = new Date(); // „datele sunt cel târziu de la acest moment": o modificare ulterioară rămâne marcată ca depășită
     const rows = await buildMeterStatic();
-    const art: StaticArtifact = { v: 3, at: startedAt.getTime(), rows };
+    const art: StaticArtifact = { v: 4, at: startedAt.getTime(), rows };
     const gz = gzipSync(Buffer.from(JSON.stringify(art), "utf8"), { level: 6 });
     const version = createHash("sha1").update(gz).digest("hex").slice(0, 16);
     try {

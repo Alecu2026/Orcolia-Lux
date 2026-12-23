@@ -2,7 +2,7 @@ import "server-only";
 import { prisma } from "../prisma";
 import { DEMO } from "../demo";
 import { getMeterSnap } from "./meter-cache";
-import { checkReading, saveReading, setReadingPhoto, LORAWAN_LOCKED_ERROR } from "./meter-readings";
+import { checkReading, healedPrevForReading, saveReading, setReadingPhoto, LORAWAN_LOCKED_ERROR } from "./meter-readings";
 import { queuePendingConfirmation, validEmail } from "./reading-verify";
 import { invalidatePortalClient } from "../portal-cache";
 import { isRateLimited } from "../rate-limit";
@@ -32,11 +32,11 @@ async function ownedRows(clientId: string) {
   return snap.rows.filter((r) => r.clientId === clientId && !r.removedAt && r.source === "1c");
 }
 
-const dto = (r: { id: string; period: string; value: number; prevValue: number | null; readAt: Date; photoUrl: string | null; source: string | null }): PortalReadingDto => ({
+const dto = (r: { id: string; period: string; value: number; prevValue: number | null; readAt: Date; photoUrl: string | null; source: string | null }, prevValue: number | null = r.prevValue): PortalReadingDto => ({
   id: r.id,
   period: r.period,
   value: r.value,
-  consum: r.prevValue != null ? Math.round((r.value - r.prevValue) * 1000) / 1000 : null,
+  consum: prevValue != null ? Math.round((r.value - prevValue) * 1000) / 1000 : null,
   readAt: r.readAt.toISOString(),
   photoUrl: r.photoUrl,
   source: r.source === "PORTAL" ? "PORTAL" : r.source === "LORAWAN" ? "LORAWAN" : "FIELD",
@@ -60,6 +60,9 @@ export async function listPortalMeters(clientId: string): Promise<{ period: stri
     prisma.meterIssue.findMany({ where: { meterId: { in: ids }, resolvedAt: null }, select: { meterId: true, kind: true, note: true, reportedAt: true }, orderBy: { reportedAt: "desc" } }),
     prisma.portalReadingPending.findMany({ where: { clientId, meterId: { in: ids } }, select: { meterId: true, value: true, submittedAt: true, expiresAt: true, emailsSent: true } }),
   ]);
+  // citiri salvate cu „index anterior 0” (înainte de reparație): consumul se recalculează la afișare, ca plătitorul să nu vadă „consum = tot indexul”
+  const healed = new Map<string, number | null>();
+  await Promise.all(readings.filter((x) => x.prevValue === 0 && x.value > 0).map(async (x) => healed.set(x.id, await healedPrevForReading(x))));
   const meters = rows
     .map((r): PortalMeterDto => {
       const mine = readings.filter((x) => x.meterId === r.id);
@@ -76,7 +79,7 @@ export async function listPortalMeters(clientId: string): Promise<{ period: stri
         consumer: r.consumator,
         lastIndex: useField ? fb.value : r.curr,
         lastDate: useField ? fbDate : r.currDate,
-        thisMonth: cur ? dto(cur) : null,
+        thisMonth: cur ? dto(cur, healed.has(cur.id) ? healed.get(cur.id) : cur.prevValue) : null,
         openIssues: issues
           .filter((i) => i.meterId === r.id)
           .map((i) => ({ kind: isIssueKind(i.kind) ? i.kind : "OTHER", note: i.note, reportedAt: i.reportedAt.toISOString() })),

@@ -98,6 +98,21 @@ export async function getMeterAverage(meterId: string, exceptPeriod: string = cu
   return { avg: round3(last.reduce((s, c) => s + c, 0) / last.length), count: last.length };
 }
 
+/**
+ * Indexul anterior corect al unei citiri salvate cu „index anterior 0” (vezi `healPrevValue`): din rândul contorului (ultimul index 1C) și din citirile din teren mai vechi.
+ * Pentru ecranele care citesc valoarea salvată (portalul plătitorului, pagina de verificare); fără „0” suspect întoarce valoarea salvată, fără interogări în plus.
+ */
+export async function healedPrevForReading(r: { meterId: string; value: number; readAt: Date; prevValue: number | null }): Promise<number | null> {
+  if (DEMO || r.prevValue !== 0 || !(r.value > 0)) return r.prevValue;
+  const [snap, earlier] = await Promise.all([
+    getMeterSnap().catch(() => null),
+    prisma.meterReading.findMany({ where: { meterId: r.meterId, value: { gt: 0 }, readAt: { lt: r.readAt } }, orderBy: { readAt: "desc" }, take: 6, select: { value: true, readAt: true } }),
+  ]);
+  const row = snap?.rows.find((x) => x.id === r.meterId);
+  const history = row && row.curr != null ? [{ curr: row.curr, currDate: row.currDate, docDate: null, sursa: row.sursa }] : [];
+  return healPrevValue({ value: r.value, readAt: r.readAt.toISOString(), prevValue: r.prevValue }, history, earlier.map((x) => ({ value: x.value, readAt: x.readAt.toISOString() })));
+}
+
 /** Citirile din teren ale unui contor (cele mai noi primele). */
 export async function listMeterReadings(meterId: string, limit = 36): Promise<ReadingDto[]> {
   if (DEMO) return [];

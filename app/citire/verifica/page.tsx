@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import { verifyReadingToken } from "@/lib/reading-verify-token";
+import { healedPrevForReading } from "@/lib/services/meter-readings";
 import ReadingVerifyForm from "@/app/components/ReadingVerifyForm";
 import { getT } from "@/lib/i18n/server-t";
 import { getLocaleFromCookie } from "@/lib/i18n/locale-cookie";
@@ -19,7 +20,7 @@ export default async function VerifyReadingPage({ searchParams }: { searchParams
   const r = claim
     ? await prisma.meterReading.findUnique({
         where: { id: claim.readingId },
-        select: { value: true, prevValue: true, contor: true, period: true, readAt: true, verifiedAt: true, disputedAt: true },
+        select: { meterId: true, value: true, prevValue: true, contor: true, period: true, readAt: true, verifiedAt: true, disputedAt: true },
       }).catch(() => null)
     : null;
 
@@ -28,7 +29,8 @@ export default async function VerifyReadingPage({ searchParams }: { searchParams
   else if (!r) problem = "Citirea nu mai există.";
   else if (r.value !== claim.value) problem = "Citirea a fost modificată între timp. Verifică emailul cel mai recent.";
 
-  const consum = r && r.prevValue != null ? Math.round((r.value - r.prevValue) * 1000) / 1000 : null;
+  const prev = r ? await healedPrevForReading(r).catch(() => r.prevValue) : null; // „index anterior 0” salvat de o versiune veche: nu arătăm plătitorului „consum = tot indexul”
+  const consum = r && prev != null ? Math.round((r.value - prev) * 1000) / 1000 : null;
   const fmt = (n: number) => n.toLocaleString(tag, { maximumFractionDigits: 3 });
   const when = r ? new Intl.DateTimeFormat(tag, { dateStyle: "medium", timeStyle: "short", timeZone: "Europe/Chisinau" }).format(r.readAt) : "";
 
