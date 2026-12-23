@@ -7,7 +7,7 @@ import { logAudit } from "./audit";
 import { listRoutes } from "./meter-route-data";
 import { getMeterDetail } from "../queries/meters";
 import { invalidatePortalClient } from "../portal-cache";
-import { isEstimatedSource } from "../meters";
+import { isEstimatedSource, lastRealReading } from "../meters";
 import { queueReadingVerification } from "./reading-verify";
 import { getLorawanMap } from "./lorawan-map";
 import { scadaGeoLookup } from "./scada-meters";
@@ -90,7 +90,7 @@ export async function getMeterAverage(meterId: string, exceptPeriod: string = cu
     byMonth.set(month, h.consum);
   }
   for (const f of field) {
-    if (byMonth.has(f.period) || f.prevValue == null || f.value < f.prevValue) continue;
+    if (byMonth.has(f.period) || f.prevValue == null || f.prevValue <= 0 || f.value < f.prevValue) continue; // fără indexul anterior real, consumul ar fi tot indexul
     byMonth.set(f.period, round3(f.value - f.prevValue));
   }
   const last = [...byMonth].sort((a, b) => b[0].localeCompare(a[0])).slice(0, AVG_MONTHS).map((e) => e[1]);
@@ -136,7 +136,7 @@ export async function getFieldList(periodArg?: string | null): Promise<FieldList
   const lastBefore = new Map<string, (typeof recent)[number]>();
   for (const r of recent) {
     if (r.period === period) thisMonth.set(r.meterId, r);
-    else {
+    else if (r.value > 0) {
       const prev = lastBefore.get(r.meterId);
       if (!prev || r.readAt > prev.readAt) lastBefore.set(r.meterId, r);
     }
@@ -244,17 +244,26 @@ async function saveReadingImpl(actor: Actor, input: SaveInput): Promise<SaveRead
   // Interogările independente pleacă toate odată (baza de date e la distanță: fiecare așteptare în șir costă o călătorie): indexul anterior, citirea lunii, media, ultima locație.
   // Indexul anterior: cel mai recent între 1C și o citire din teren dintr-o lună anterioară.
   const wantGeo = input.lat != null && input.lng != null && Math.abs(input.lat) <= 90 && Math.abs(input.lng) <= 180;
-  const [lastField, cur0, avgEager, lastLoc] = await Promise.all([
-    prisma.meterReading.findFirst({ where: { meterId: input.meterId, period: { not: period } }, orderBy: { readAt: "desc" }, select: { value: true, readAt: true } }),
+  // Ultimul index cunoscut al 1C nu e o citire reală dacă e calculat (estimat: cititorul nu a citit luna aceea) sau 0: atunci indexul anterior e ultima citire REALĂ din istoric
+  const needReal = isEstimatedSource(row.sursa) || !(row.curr != null && row.curr > 0);
+  const [lastField, cur0, avgEager, lastLoc, detail] = await Promise.all([
+    // un index 0 din teren nu e o citire (ar face consumul egal cu tot indexul)
+    prisma.meterReading.findFirst({ where: { meterId: input.meterId, period: { not: period }, value: { gt: 0 } }, orderBy: { readAt: "desc" }, select: { value: true, readAt: true } }),
     prisma.meterReading.findUnique({ where: { meterId_period: { meterId: input.meterId, period } }, select: { source: true, value: true, avgConsum: true } }),
     // media se calculează acum, în paralel (doar dacă se va folosi: nu la actualizarea zilnică LoRaWAN, care o păstrează pe cea de pe citire)
     input.source === LORAWAN_SOURCE ? Promise.resolve(null) : getMeterAverage(input.meterId, period).catch(() => null),
     wantGeo
       ? prisma.meterReading.findFirst({ where: { meterId: input.meterId, period: { not: period }, lat: { not: null }, lng: { not: null } }, orderBy: { readAt: "desc" }, select: { lat: true, lng: true } })
       : Promise.resolve(null),
+    needReal ? getMeterDetail(input.meterId, { historyLimit: 40 }).catch(() => null) : Promise.resolve(null),
   ]);
   let prev: number | null = row.curr;
   let prevDate = row.currDate;
+  const real = needReal ? lastRealReading(detail?.history ?? []) : null;
+  if (real) {
+    prev = real.value;
+    prevDate = real.date;
+  }
   if (lastField) {
     const fd = lastField.readAt.toISOString().slice(0, 10);
     if (!prevDate || fd > prevDate) {

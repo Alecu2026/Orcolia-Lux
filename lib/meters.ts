@@ -328,6 +328,26 @@ function orderFor(rows: MeterRow[], sort: Exclude<MeterSort, "">): Uint32Array {
 /** Citirea e calculată (estimată), nu făcută de controlor? „Расчетный” din 1C sau „Axioma (estimat)”. */
 export const isEstimatedSource = (s: string | null | undefined): boolean => !!s && /расч|estimat/i.test(s);
 
+/**
+ * Ultimul index cunoscut dintr-o citire 1C. O lună fără citire apare în 1C cu indexul 0 (câmp gol), dar 0 nu e un index real: dacă rândul are un index anterior pozitiv,
+ * acela e ultimul index cunoscut (altfel citirea următoare ar ieși „consum = tot indexul”, ex. 542 în loc de 42).
+ */
+export function lastKnownIndex(r: { citirePrec: number | null; dataPrec: string | null; citire: number | null; dataCitire: string | null }): { curr: number | null; date: string | null } {
+  if (r.citire != null && r.citire <= 0 && r.citirePrec != null && r.citirePrec > 0) return { curr: r.citirePrec, date: r.dataPrec ?? r.dataCitire };
+  return { curr: r.citire, date: r.dataCitire };
+}
+
+/** Ultima citire REALĂ din istoricul 1C (cel mai recent întâi): cu index pozitiv și nici calculată (estimată), nici de 0. Null dacă nu există una. */
+export function lastRealReading(history: { curr: number | null; currDate: string | null; docDate: string | null; sursa: string | null }[]): { value: number; date: string | null } | null {
+  let best: { value: number; date: string | null } | null = null;
+  for (const h of history) {
+    if (h.curr == null || !(h.curr > 0) || isEstimatedSource(h.sursa)) continue;
+    const date = h.currDate ?? h.docDate;
+    if (!best || (date ?? "") > (best.date ?? "")) best = { value: h.curr, date };
+  }
+  return best;
+}
+
 /** O singură trecere cu comparații pe câmpuri pre-calculate: milisecunde la ~25.000 de rânduri. */
 export function filterMeters(allRows: MeterRow[], f: MeterFilters, act?: ActivityView | null): MeterRow[] {
   const tokens = f.q.trim().toLowerCase().split(/\s+/).filter(Boolean).slice(0, 6);

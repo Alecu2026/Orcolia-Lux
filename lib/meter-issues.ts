@@ -118,7 +118,8 @@ const nf = (n: number) => String(Math.round(n * 1000) / 1000).replace(".", ",");
  */
 export function onecIndicators(d: { months: MonthLike[]; sigiliu: string | null; removedAt: string | null }): OneCIndicator[] {
   const out: OneCIndicator[] = [];
-  const m = d.months.filter((x) => x.curr != null);
+  // o lună în care 1C a trecut indexul 0 (fără citire, indexul anterior rămâne valabil) nu e o citire: nu poate fi „index mai mic decât cel anterior”
+  const m = d.months.filter((x) => x.curr != null && !(x.curr <= 0 && (x.prev ?? 0) > 0));
   const last = m[0];
   if (last) {
     const neg = (last.consum != null && last.consum < 0) || (last.prev != null && last.curr != null && last.curr < last.prev);

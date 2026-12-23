@@ -3977,4 +3977,5 @@ export const RU: Record<string, string> = {
   "Ora de sfârșit": "Время окончания",
   "Ora Moldovei. Un mesaj care devine scadent în afara intervalului pleacă după începutul următorului interval. Codurile de verificare și confirmările cerute de client pleacă oricând.": "Время Молдовы. Сообщение, срок которого наступил вне этого интервала, отправляется после начала следующего. Коды подтверждения и запрошенные клиентом подтверждения отправляются в любое время.",
   "Interval orar greșit: ora de început trebuie să fie înaintea orei de sfârșit.": "Неверный интервал: время начала должно быть раньше времени окончания.",
+  "Rămâne valabil indexul anterior": "Действует предыдущее показание",
 };

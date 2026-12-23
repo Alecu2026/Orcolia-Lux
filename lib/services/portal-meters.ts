@@ -64,7 +64,7 @@ export async function listPortalMeters(clientId: string): Promise<{ period: stri
     .map((r): PortalMeterDto => {
       const mine = readings.filter((x) => x.meterId === r.id);
       const cur = mine.find((x) => x.period === period) ?? null;
-      const before = mine.filter((x) => x.period !== period).sort((a, b) => b.readAt.getTime() - a.readAt.getTime());
+      const before = mine.filter((x) => x.period !== period && x.value > 0).sort((a, b) => b.readAt.getTime() - a.readAt.getTime());
       // ultimul index cunoscut: cel mai recent între 1C și o citire din teren / portal
       const fb = before[0];
       const fbDate = fb ? fb.readAt.toISOString().slice(0, 10) : null;

@@ -106,7 +106,7 @@ export default function MeterDetailDialog({
   // citirea din teren de luna aceasta (dacă există) și ultimul index cunoscut (1C sau o citire din teren dintr-o lună anterioară)
   const period = currentPeriod();
   const thisMonth = detail?.field.find((f) => f.period === period) ?? null;
-  const lastField = detail?.field.find((f) => f.period !== period) ?? null;
+  const lastField = detail?.field.find((f) => f.period !== period && f.value > 0) ?? null;
   const lastFieldDate = lastField ? lastField.readAt.slice(0, 10) : null;
   const useField = !!lastField && (!row.currDate || (lastFieldDate ?? "") > row.currDate);
   const lastIndex = useField && lastField ? lastField.value : row.curr;

@@ -2,7 +2,7 @@ import "server-only";
 import { prisma } from "../prisma";
 import { DEMO } from "../demo";
 import { SVC_SEWER, SVC_WATER, type OneCConsumer, type OneCLine, type OneCMeter, type OneCReading } from "../apa-canal-1c";
-import type { MeterStatic } from "../meters";
+import { lastKnownIndex, type MeterStatic } from "../meters";
 import type { ScadaInfo } from "../scada-meters";
 import type { ReadingDto } from "../meter-readings";
 import type { IssueDto } from "../meter-issues";
@@ -172,10 +172,11 @@ function staticFromRecord(rec: RecForMeters, items: ExtractedMeter[]): MeterStat
   const active = items.reduce((n, it) => (it.meter.dataScoatere ? n : n + 1), 0);
   return items.map((it): MeterStatic => {
     const r = it.reading;
+    const lk = r ? lastKnownIndex(r) : null;
     return [
       meterId(subKey, it.meter.contor, nextK(seen, it.meter.contor)), rec.clientId, it.meter.contor, rec.nume ?? "", rec.contPersonal, rec.nrContract,
       address, it.meter.consumator || null, it.meter.inn || null, it.meter.dataInstalare, it.meter.dataScoatere, it.meter.sigiliu || null,
-      r ? r.citirePrec : null, r?.dataPrec ?? null, r ? r.citire : null, r?.dataCitire ?? null, r ? r.consum : null,
+      r ? r.citirePrec : null, r?.dataPrec ?? null, lk ? lk.curr : null, lk ? lk.date : null, r ? r.consum : null,
       r?.sursa || null, it.water?.vol ?? null, it.water?.sum ?? null, it.sewer?.vol ?? null, it.sewer?.sum ?? null,
       rec.dataDoc, active, 0,
     ];

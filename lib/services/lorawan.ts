@@ -274,7 +274,7 @@ export async function applyLorawanFromIntegration(rows: LorawanRow[], opts: { dr
   const [marked, readings, before] = await Promise.all([
     prisma.lorawanMeter.findMany({ where: { id: { in: ids } }, select: { id: true, volume: true, ts: true, period: true, status: true, updatedAt: true } }),
     prisma.meterReading.findMany({ where: { period, meterId: { in: ids } }, select: { meterId: true, value: true, source: true, readAt: true } }),
-    prisma.meterReading.findMany({ where: { meterId: { in: ids }, period: { in: [shiftPeriod(period, 1), shiftPeriod(period, 2), shiftPeriod(period, 3)] } }, select: { meterId: true, value: true, readAt: true } }),
+    prisma.meterReading.findMany({ where: { meterId: { in: ids }, value: { gt: 0 }, period: { in: [shiftPeriod(period, 1), shiftPeriod(period, 2), shiftPeriod(period, 3)] } }, select: { meterId: true, value: true, readAt: true } }),
   ]);
   const markedBy = new Map(marked.map((m) => [m.id, m]));
   const lastBefore = new Map<string, { value: number; readAt: Date }>();
@@ -392,7 +392,7 @@ export async function runLorawanSync(trigger: Trigger, opts: { activate?: boolea
     const [marked, readings, before] = await Promise.all([
       prisma.lorawanMeter.findMany({ select: { id: true, volume: true, ts: true, period: true, status: true, updatedAt: true } }),
       prisma.meterReading.findMany({ where: { period }, select: { meterId: true, value: true, source: true, readAt: true } }),
-      prisma.meterReading.findMany({ where: { period: { in: [shiftPeriod(period, 1), shiftPeriod(period, 2), shiftPeriod(period, 3)] } }, select: { meterId: true, value: true, readAt: true } }),
+      prisma.meterReading.findMany({ where: { value: { gt: 0 }, period: { in: [shiftPeriod(period, 1), shiftPeriod(period, 2), shiftPeriod(period, 3)] } }, select: { meterId: true, value: true, readAt: true } }),
     ]);
     const markedBy = new Map(marked.map((m) => [m.id, m]));
     const readBy = new Map(readings.map((r) => [r.meterId, r]));

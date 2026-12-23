@@ -77,7 +77,9 @@ export default function MeterMonthView({
   const docMonth = m?.docDate?.slice(0, 7) ?? null;
   const inv = docMonth ? invoices.filter((i) => i.issueDate.slice(0, 7) === docMonth) : [];
   const calcTotal = m && m.lines.length ? m.lines.reduce((s, l) => s + l.suma, 0) : null;
-  const delta = m?.consum != null && before?.consum != null ? m.consum - before.consum : null;
+  // 1C trece 0 la o lună fără citire (indexul anterior rămâne valabil): nu e o citire de 0 m³ și nu are consum
+  const noRead = !!m && m.curr != null && m.curr <= 0 && (m.prev ?? 0) > 0;
+  const delta = !noRead && m?.consum != null && before?.consum != null ? m.consum - before.consum : null;
 
   return (
     <Section title={t("Date pe lună")}>
@@ -115,10 +117,10 @@ export default function MeterMonthView({
 
       {/* indicatori ai lunii */}
       <div className="grid grid-cols-2 gap-px bg-[var(--color-line)] lg:grid-cols-4">
-        <Tile label={t("Citire curentă")} value={m?.curr != null ? `${fmt.num(m.curr)} m³` : f ? `${fmt.num(f.value)} m³` : null} sub={m?.currDate ? dmy(m.currDate) : f ? dmy(f.readAt) : null} />
+        <Tile label={t("Citire curentă")} value={noRead ? t("Fără citire") : m?.curr != null ? `${fmt.num(m.curr)} m³` : f ? `${fmt.num(f.value)} m³` : null} sub={noRead ? t("Rămâne valabil indexul anterior") : m?.currDate ? dmy(m.currDate) : f ? dmy(f.readAt) : null} />
         <Tile
           label={t("Consum (m³)")}
-          value={m?.consum != null ? `${fmt.num(m.consum)} m³` : f && f.prevValue != null ? `${fmt.num(f.value - f.prevValue)} m³` : null}
+          value={noRead ? null : m?.consum != null ? `${fmt.num(m.consum)} m³` : f && f.prevValue != null ? `${fmt.num(f.value - f.prevValue)} m³` : null}
           sub={delta != null ? t("{v} m³ față de luna anterioară", { v: `${delta > 0 ? "+" : ""}${fmt.num(delta)}` }) : null}
         />
         <Tile label={t("Calcul apă + canal")} value={calcTotal != null ? fmt.money(calcTotal) : null} sub={m?.lines.length ? t("{n} servicii", { n: m.lines.length }) : null} />
@@ -135,8 +137,8 @@ export default function MeterMonthView({
           {m && (m.curr != null || m.prev != null) ? (
             <div className="divide-y divide-[var(--color-line)]">
               <Item label={t("Citire anterioară")} value={m.prev != null ? `${fmt.num(m.prev)} m³${m.prevDate ? ` · ${dmy(m.prevDate)}` : ""}` : null} />
-              <Item label={t("Citire curentă")} value={m.curr != null ? <b>{`${fmt.num(m.curr)} m³${m.currDate ? ` · ${dmy(m.currDate)}` : ""}`}</b> : null} />
-              <Item label={t("Consum (m³)")} value={m.consum != null ? <b>{fmt.num(m.consum)} m³</b> : null} />
+              <Item label={t("Citire curentă")} value={noRead ? <b>{t("Fără citire")}</b> : m.curr != null ? <b>{`${fmt.num(m.curr)} m³${m.currDate ? ` · ${dmy(m.currDate)}` : ""}`}</b> : null} />
+              <Item label={t("Consum (m³)")} value={noRead ? null : m.consum != null ? <b>{fmt.num(m.consum)} m³</b> : null} />
               <Item label={t("Sursa citirii")} value={enumLabel(m.sursa, t)} />
               <Item label={t("Document 1C")} value={dmy(m.docDate)} />
             </div>
